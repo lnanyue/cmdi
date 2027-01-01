@@ -1,5 +1,5 @@
 /*
- * cmdi_wafd.c — 基于 libcmdi_v2（命令检测引擎）+ libcmdi_http（WAF 适配层）的 HTTP 检测/拦截服务
+ * cmdi_wafd.c — 基于 libcmdi（命令检测引擎）+ libcmdi_http（WAF 适配层）的 HTTP 检测/拦截服务
  *
  * 形态：多线程固定工作池 + 有界队列 + 反向代理（可选后端）/ 纯检测模式。
  * 能力：
@@ -22,7 +22,7 @@
  * 仅用于参考部署；生产环境建议前置 TLS/HTTP2 终结层（Nginx/Envoy）再转发到本服务。
  */
 #define _POSIX_C_SOURCE 200809L
-#include "cmdi_v2.h"
+#include "cmdi.h"
 #include "cmdi_http.h"
 
 #include <arpa/inet.h>

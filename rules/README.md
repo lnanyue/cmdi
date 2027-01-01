@@ -52,7 +52,7 @@ python3 tools/rulec.py <spec.tsv> <out.blob>
 ```
 
 编译器强校验：YAML 字段完整/无未知键、名称唯一/小写可打印 ASCII/≤63、基础分 0–100、类别与权重合法、**总数必须等于 437**（不足或超出会报出差额）、槽负载 ≤0.7。
-schema 常量单一来源：`MAGIC` / `FORMAT_VERSION` / `FEAT_FLAGS` / 类别与参数类型编号直接解析自 `include/cmdi_v2.h` 与 `src/cmdi_internal.h`（`rulec.py --check` 同时验证 C/Python 无漂移）。
+schema 常量单一来源：`MAGIC` / `FORMAT_VERSION` / `FEAT_FLAGS` / 类别与参数类型编号直接解析自 `include/cmdi.h` 与 `src/cmdi_internal.h`（`rulec.py --check` 同时验证 C/Python 无漂移）。
 评分配置在 `tools/rulec.py` 顶部：`WEIGHT_LUT`、`ADJ`（prev→cur 邻接加分）、`SYNTAX_PARAMS`（v3 语法评分配置，4 字节）会编译进规则包头；引擎只读取、不含硬编码规则。
 
 ## 3. 二进制规则包布局（与 `src/cmdi_internal.h` 一致，小端）

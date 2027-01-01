@@ -1,5 +1,5 @@
 /*
- * cmdi_cli.c — 命令行工具（独立可执行，不属于引擎库；使用 include/cmdi_v2.h 公共 API，
+ * cmdi_cli.c — 命令行工具（独立可执行，不属于引擎库；使用 include/cmdi.h 公共 API，
  *              --http/--fuzz-http 模式额外链接 WAF 适配层 include/cmdi_http.h + libcmdi_http.a）
  *
  * 规则包为独立文件，运行期通过 -r <blob> 或环境变量 CMDI_RULES_BLOB 指定（默认 rules/cmdi_rules.blob）。
@@ -10,7 +10,7 @@
 #include <string.h>
 #include <time.h>
 
-#include "cmdi_v2.h"
+#include "cmdi.h"
 #include "cmdi_http.h"
 
 #define DEFAULT_BLOB "rules/cmdi_rules.blob"
@@ -522,7 +522,7 @@ int main(int argc, char **argv) {
 
     if (strcmp(argv[i], "--selftest") == 0) return run_selftest(blob_path);
     if (strcmp(argv[i], "--info") == 0) return run_info(blob_path);
-    if (strcmp(argv[i], "--version") == 0) { printf("cmdi_v2 %s (api %u)\n", cmdi_version(), cmdi_api_version()); return 0; }
+    if (strcmp(argv[i], "--version") == 0) { printf("cmdi %s (api %u)\n", cmdi_version(), cmdi_api_version()); return 0; }
     if (strcmp(argv[i], "-e") == 0 && i + 1 < argc) return run_single(blob_path, argv[i + 1]);
     if (strcmp(argv[i], "-f") == 0 && i + 1 < argc)
         return run_tsv(blob_path, argv[i + 1], i + 2 < argc && strcmp(argv[i + 2], "-v") == 0);

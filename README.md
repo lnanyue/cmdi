@@ -1,4 +1,4 @@
-# cmdi_v2 — 高性能命令注入检测引擎（V3.5 流式语义事实层 + 纯命令内核 + WAF 适配层）
+# cmdi — 高性能命令注入检测引擎（V3.5 流式语义事实层 + 纯命令内核 + WAF 适配层）
 
 针对原始设计文档（`cmdi_v2_shell.md`）的**审查 + 修复 + 分层落地实现 + 评测**。先看结论与缺陷清单：`AUDIT.md`；先看实测指标：`results/report.md`；市场级别与检测效果评估：`ASSESSMENT.md`；后续路线与排期：`ROADMAP.md`。
 
@@ -13,7 +13,7 @@
 | Stage A 语法/方言对抗（35 条全恶意） | 命中 **35/35（100%）**（保留字/赋值/子壳/ANSI-C 八进制/变量拼接/cmd 方言/`-enc` 载荷解码递归） |
 | 内存 / 延迟（实测） | 437 条规则独立规则包 `rules/cmdi_rules.blob` **19,088 B（18.64 KiB）**；平均 **~0.40–0.50 µs/eval**（`-O2`，混合长度语料，单线程，≤1 µs 预算；含 V3.5 语义事实层开销） |
 | 健壮性 | ASan/UBSan 全语料 + 30 万随机输入 + 规则包加载器随机负向测试通过；自测 **53 条正例 + 7 条规则包完整性**用例通过 |
-| **职责边界** | **引擎库 `libcmdi_v2` 只做命令串检查**（parser + engine + ruleset，零协议依赖）；HTTP 取参/URL·JSON 解码/请求汇总属 WAF 框架层，参考实现在 `waf/cmdi_http.c`（独立 `libcmdi_http.a`），不编入引擎库 |
+| **职责边界** | **引擎库 `libcmdi` 只做命令串检查**（parser + engine + ruleset，零协议依赖）；HTTP 取参/URL·JSON 解码/请求汇总属 WAF 框架层，参考实现在 `waf/cmdi_http.c`（独立 `libcmdi_http.a`），不编入引擎库 |
 
 > 评测为**自建、单标注**语料，用于证明相对原文的修复有效性与缺陷敏感度，不替代上线前用真实流量负样本做的阈值再校准（详见 `AUDIT.md` §3 局限）。
 
@@ -23,23 +23,23 @@
 
 | 职责 | 位置 | 约束 |
 | :--- | :--- | :--- |
-| **公共 API** | `include/cmdi_v2.h` | 仅暴露不透明句柄、状态码、结果结构（含 `syntax` 诊断位图）；不暴露规则布局 |
+| **公共 API** | `include/cmdi.h` | 仅暴露不透明句柄、状态码、结果结构（含 `syntax` 诊断位图）；不暴露规则布局 |
 | **文法解析器** | `src/cmdi_parser.c` + `src/cmdi_parser.h` | 手写词法状态机 + 递归下降（`script → list → pipeline → simple`）；只产出语义回调事件，**不计分、不感知规则**；零 malloc |
 | **检测引擎** | `src/cmdi_engine.c` + `src/cmdi_classify.c` + `src/cmdi_decode.c`（私有契约 `src/cmdi_eval.h`） | 职责按内聚拆分：`engine` = 求值状态机/事件回调/结算与评分；`classify` = 词级分类与判据（归一化、参数类型、未知命令证据、代码执行原语、局部抑制）；`decode` = 混淆解码（base64/UTF-16LE、`\xHH`/`\NNN`/`\uHHHH`、元字符扫）。**不读文件、不 `malloc`**；规则经 `cmdi_rs_lookup()` 只读查询 |
 | **规则集** | `src/cmdi_ruleset.c` | 二进制规则包（Flat Binary Blob v3）的加载、CRC32/布局/内容/特性位校验、命令查表；**不含检测逻辑** |
 | **WAF 适配层（可选）** | `waf/cmdi_http.c` + `include/cmdi_http.h` → `libcmdi_http.a` | **属于 WAF 框架侧，不属于引擎库**：原始 HTTP/1.x 请求取参（path/query/form/JSON/multipart/cookie/header）、有界 URL/`\uXXXX`/base64 解码、逐值调用 `cmdi_eval` 汇总最高分；上层可替换为自有 HTTP 解析器直接调用引擎 |
 | **规则文件** | `rules/rules.yaml`（源）+ `rules/cmdi_rules.blob`（编译产物） | 独立于引擎二进制维护与分发；运行期加载，支持热更新 |
 | **规则编译器** | `tools/rulec.py` | 校验 YAML（唯一性/总数 437/字段/权重）→ 构造哈希槽 + 字符串池 + 头部（LUT/邻接矩阵/`feat_flags`/`syntax_params`）→ 写 CRC32；`--check` 供 CI 校验一致性 |
-| **CLI 工具** | `src/cmdi_cli.c` | 独立可执行，链接 `libcmdi_v2.a`（`--http` 演示模式另链 `libcmdi_http.a`）；不属于引擎库；自测模式只保留通用执行器，**用例数据在 `rules/selftest.tsv`**（运行期加载） |
+| **CLI 工具** | `src/cmdi_cli.c` | 独立可执行，链接 `libcmdi.a`（`--http` 演示模式另链 `libcmdi_http.a`）；不属于引擎库；自测模式只保留通用执行器，**用例数据在 `rules/selftest.tsv`**（运行期加载） |
 
-构建产物：`build/libcmdi_v2.a` / `libcmdi_v2.{dylib,so}`（**仅 parser + engine + ruleset，零 HTTP 依赖、无规则数据**）、`build/libcmdi_http.a`（可选 WAF 适配层）、`build/cmdi_v2`（CLI）、`build/cmdi_wafd`（参考服务）；部署时只需引擎库 + 规则包（需要参考 HTTP 适配时再加 `libcmdi_http.a`）。
+构建产物：`build/libcmdi.a` / `libcmdi.{dylib,so}`（**仅 parser + engine + ruleset，零 HTTP 依赖、无规则数据**）、`build/libcmdi_http.a`（可选 WAF 适配层）、`build/cmdi`（CLI）、`build/cmdi_wafd`（参考服务）；部署时只需引擎库 + 规则包（需要参考 HTTP 适配时再加 `libcmdi_http.a`）。
 
 ## 3. 目录结构
 
 ```
-cmdi_v2/
+cmdi/
 ├── include/
-│   ├── cmdi_v2.h            # 引擎公共 API（纯命令检查：load_file/load_memory/eval/info/free）+ CMDI_SYN_* 诊断位
+│   ├── cmdi.h            # 引擎公共 API（纯命令检查：load_file/load_memory/eval/info/free）+ CMDI_SYN_* 诊断位
 │   └── cmdi_http.h          # WAF 适配层 API（HTTP/1.x 取参与解码，可选，不属于引擎库）
 ├── src/
 │   ├── cmdi_internal.h      # 引擎↔规则集内部契约：规则包头部(308B, v3)/槽位(16B)布局、feat/syntax 参数
@@ -82,8 +82,8 @@ cmdi_v2/
 ## 4. 构建、测试、评测
 
 ```bash
-cd cmdi_v2
-make all            # 生成 rules/cmdi_rules.blob + libcmdi_v2.a/.dylib（引擎）+ libcmdi_http.a（适配层）+ CLI + wafd
+cd cmdi
+make all            # 生成 rules/cmdi_rules.blob + libcmdi.a/.dylib（引擎）+ libcmdi_http.a（适配层）+ CLI + wafd
 make shared         # 引擎共享库（仅导出 CMDI_API，Linux .so / macOS .dylib）
 make service        # build/cmdi_wafd HTTP 检测/拦截服务
 make bench          # build/blaze_run + build/loadgen
@@ -98,15 +98,15 @@ make clean
 CLI（`-r` 指定规则包，默认 `$CMDI_RULES_BLOB` 或 `rules/cmdi_rules.blob`）：
 
 ```bash
-./build/cmdi_v2 -r rules/cmdi_rules.blob --selftest                 # 用例取自 blob 同目录 selftest.tsv
-CMDI_SELFTEST_TSV=path/to/selftest.tsv ./build/cmdi_v2 -r rules/cmdi_rules.blob --selftest
-./build/cmdi_v2 --info                                   # 规则集信息（版本/规则数/槽数/blob 大小/CRC）
-./build/cmdi_v2 -e '127.0.0.1; </etc/passwd c'"'"'a'"'"'t'   # 单条（支持 \n \t \\ 转义）
-./build/cmdi_v2 -f corpus/corpus.tsv                     # 批量：label tech score level reason cmd
-./build/cmdi_v2 -f corpus/syntax_adv.tsv                 # 语法/方言对抗集
-./build/cmdi_v2 -f corpus/benign_hard.tsv                # 困难正常样本（看误报）
-./build/cmdi_v2 -b corpus/corpus.tsv 300000              # 延迟基准
-./build/cmdi_v2 --fuzz 300000                            # 随机输入 + 损坏规则包模糊
+./build/cmdi -r rules/cmdi_rules.blob --selftest                 # 用例取自 blob 同目录 selftest.tsv
+CMDI_SELFTEST_TSV=path/to/selftest.tsv ./build/cmdi -r rules/cmdi_rules.blob --selftest
+./build/cmdi --info                                   # 规则集信息（版本/规则数/槽数/blob 大小/CRC）
+./build/cmdi -e '127.0.0.1; </etc/passwd c'"'"'a'"'"'t'   # 单条（支持 \n \t \\ 转义）
+./build/cmdi -f corpus/corpus.tsv                     # 批量：label tech score level reason cmd
+./build/cmdi -f corpus/syntax_adv.tsv                 # 语法/方言对抗集
+./build/cmdi -f corpus/benign_hard.tsv                # 困难正常样本（看误报）
+./build/cmdi -b corpus/corpus.tsv 300000              # 延迟基准
+./build/cmdi --fuzz 300000                            # 随机输入 + 损坏规则包模糊
 ```
 
 ## 5. 输出判级
@@ -125,12 +125,12 @@ CMDI_SELFTEST_TSV=path/to/selftest.tsv ./build/cmdi_v2 -r rules/cmdi_rules.blob 
 
 ## 6. 集成方式（WAF 框架调用引擎库；HTTP 适配层可选）
 
-**边界契约**：`libcmdi_v2` 的输入是**单条待检查文本**（通常是 WAF 已提取并解码完成的参数值/命令串），
+**边界契约**：`libcmdi` 的输入是**单条待检查文本**（通常是 WAF 已提取并解码完成的参数值/命令串），
 输出是风险分与原因；HTTP 请求解析、取参、URL/JSON/Unicode/压缩解码、参数白名单均属 WAF 框架职责。
 如不想自行取参，可选用 `waf/cmdi_http.c` 编译出的 `libcmdi_http.a`（API 见 `include/cmdi_http.h`）。
 
 ```c
-#include <cmdi_v2.h>   /* 编译链接 build/libcmdi_v2.a */
+#include <cmdi.h>   /* 编译链接 build/libcmdi.a */
 
 static cmdi_ruleset_t *g_rs; /* 启动时加载，只读，可跨线程共享 */
 
@@ -159,15 +159,15 @@ void waf_fini(void) { cmdi_ruleset_free(g_rs); }
 
 ```bash
 # 方式 A：静态库（最简单，无运行期依赖）
-cc -std=c11 -Iinclude examples/quickstart.c build/libcmdi_v2.a -o quickstart
+cc -std=c11 -Iinclude examples/quickstart.c build/libcmdi.a -o quickstart
 ./quickstart rules/cmdi_rules.blob
 
-# 方式 B：安装后使用 pkg-config（make install PREFIX=... 生成 cmdi_v2.pc；macOS 动态库需 rpath）
-cc -std=c11 $(pkg-config --cflags cmdi_v2) examples/quickstart.c \
-   $(pkg-config --libs cmdi_v2) -Wl,-rpath,$PREFIX/lib -o quickstart
+# 方式 B：安装后使用 pkg-config（make install PREFIX=... 生成 cmdi.pc；macOS 动态库需 rpath）
+cc -std=c11 $(pkg-config --cflags cmdi) examples/quickstart.c \
+   $(pkg-config --libs cmdi) -Wl,-rpath,$PREFIX/lib -o quickstart
 
 # 方式 C：共享库 + 手动路径（Linux 运行期可用 LD_LIBRARY_PATH 或 ldconfig）
-cc -std=c11 -I$PREFIX/include examples/quickstart.c -L$PREFIX/lib -lcmdi_v2 -o quickstart
+cc -std=c11 -I$PREFIX/include examples/quickstart.c -L$PREFIX/lib -lcmdi -o quickstart
 ```
 
 - **阈值策略**：引擎只返回 `score` / `level`，不内置放行/拦截动作；默认口径为 `score >= 60` 告警、`score >= 100` 拦截（0 分 NONE 直接放行），调用方按业务风险自行选定阈值。
@@ -191,9 +191,9 @@ make test && make eval
 ```
 
 - 规则内容（命令名/基础分/类别/参数权重）在 `rules/rules.yaml`；**语法与评分配置**在规则包头：`weight_lut`、邻接矩阵（`tools/rulec.py` 生成）以及 v3 新增的 `feat_flags`（`CMDI_FEAT_*` 特性开关）与 `syntax_params`（未知混淆命令分/重定向基础分/`-enc` 判定分/解码深度）；引擎只负责解释，不含硬编码规则。
-- 增删规则超过 437 条时，需同步修改 `tools/rulec.py` 的 `EXPECTED_RULES`（槽数 1024 固定，负载上限 0.7 由编译器强制校验）；规则包格式变更需同时提升 `FORMAT_VERSION`（`rulec.py` 与 `cmdi_v2.h`/`cmdi_internal.h` 三处一致）。
+- 增删规则超过 437 条时，需同步修改 `tools/rulec.py` 的 `EXPECTED_RULES`（槽数 1024 固定，负载上限 0.7 由编译器强制校验）；规则包格式变更需同时提升 `FORMAT_VERSION`（`rulec.py` 与 `cmdi.h`/`cmdi_internal.h` 三处一致）。
 - 自测用例维护：`rules/selftest.tsv`（6 列 TSV：`kind/name/value/min/max/note`，`kind=eval|blob`），改完执行 `make test`；`rulec.py --check` 会校验其格式与去重。测试逻辑（变异+断言）在 CLI，测试数据不在源码中。
-- 不改规则、只是接入：直接分发 `rules/cmdi_rules.blob` 与 `build/libcmdi_v2.a`。
+- 不改规则、只是接入：直接分发 `rules/cmdi_rules.blob` 与 `build/libcmdi.a`。
 
 ## 8. 已知残余面
 
@@ -230,7 +230,7 @@ curl -i 'http://127.0.0.1:8080/?q=1%3Bcat%20%2Fetc%2Fpasswd'   # 403, score=125
 
 ### 9.4 性能与服务指标（本机 macOS x86_64 `-O2`）
 - 引擎单条求值 ~0.5 µs（292 条混合语料，V3.4 实测约 0.44–0.55 µs，受宿主机负载波动）；`benchmark/loadgen.c` 对 wafd（8 线程、c=16、inspect-only、`--quiet`、每请求短连接）：**QPS ≈ 43,400**，p50 166 µs / p99 291 µs；拦截路径 **QPS ≈ 41,400**，p99 236 µs；
-- 引擎共享库仅导出 **9 个**核心 `CMDI_API` 符号（`nm -gU build/libcmdi_v2.dylib` 可核，HTTP 适配符号已移至 `libcmdi_http.a`）；`make install` 安装引擎库/可选适配层/两个头文件/两个 pkg-config 文件/CLI/服务/规则包；
+- 引擎共享库仅导出 **9 个**核心 `CMDI_API` 符号（`nm -gU build/libcmdi.dylib` 可核，HTTP 适配符号已移至 `libcmdi_http.a`）；`make install` 安装引擎库/可选适配层/两个头文件/两个 pkg-config 文件/CLI/服务/规则包；
 - safe-by-default：规则包校验失败拒绝加载（fail-closed），集成测试 15 项 + 自测 53+7 + ASan/UBSan 30 万随机输入 + 10 万 HTTP fuzz 全通过。
 
 ### 9.5 V3.3 命令注入召回补齐（BlazeHTTP cmd 41/41 = 100%）
@@ -248,8 +248,8 @@ curl -i 'http://127.0.0.1:8080/?q=1%3Bcat%20%2Fetc%2Fpasswd'   # 403, score=125
 版本 **3.4.1（API 4）**；规则包不变（437 条 / 19,088 B / `checksum=0xb50f85a5` / `sha256=05a1cad7...`）。
 
 **A. 明确边界：引擎只做命令检查，HTTP 归 WAF 框架**
-- `src/cmdi_http.c` → `waf/cmdi_http.c`，公共声明从 `cmdi_v2.h` 拆出为独立的 `include/cmdi_http.h`，单独编译为 `libcmdi_http.a`；`libcmdi_v2.a` / `libcmdi_v2.{dylib,so}` 仅保留 parser + engine + ruleset，**零 HTTP 依赖**，共享库导出符号由 12 个收敛为 9 个核心 API。
-- `cmdi_wafd`、CLI（`--http`/`--fuzz-http` 演示模式）、`blaze_run` 显式链接两个库；`make install` 同步安装两个头文件、两个静态库与 `cmdi_v2.pc` / `cmdi_http.pc`（后者 `Requires: cmdi_v2`）；WAF 框架可放弃 `libcmdi_http`，用自有 HTTP 解析器取参后直接调用 `cmdi_eval`。
+- `src/cmdi_http.c` → `waf/cmdi_http.c`，公共声明从 `cmdi.h` 拆出为独立的 `include/cmdi_http.h`，单独编译为 `libcmdi_http.a`；`libcmdi.a` / `libcmdi.{dylib,so}` 仅保留 parser + engine + ruleset，**零 HTTP 依赖**，共享库导出符号由 12 个收敛为 9 个核心 API。
+- `cmdi_wafd`、CLI（`--http`/`--fuzz-http` 演示模式）、`blaze_run` 显式链接两个库；`make install` 同步安装两个头文件、两个静态库与 `cmdi.pc` / `cmdi_http.pc`（后者 `Requires: cmdi`）；WAF 框架可放弃 `libcmdi_http`，用自有 HTTP 解析器取参后直接调用 `cmdi_eval`。
 - 文档口径统一：README §1/§2/§6/§8/§9、ASSESSMENT、ROADMAP、benchmark/REPORT 均写明“协议/HTTP 上下文属 WAF 框架层、引擎只检查命令串”。
 
 **B. 检测语义与覆盖边界补强（通用规则，无样本硬编码）**
@@ -268,7 +268,7 @@ curl -i 'http://127.0.0.1:8080/?q=1%3Bcat%20%2Fetc%2Fpasswd'   # 403, score=125
 - **字节小工具单一来源** `src/cmdi_util.h`（头文件内联，不增导出符号）：`cmdi_ascii_lower` / `cmdi_hexval` / `cmdi_b64val` / `cmdi_ci_find`。引擎侧 parser（ANSI-C 十六进制）、decoder（`\xHH`/base64）、classify（大小写折叠、`ci_contains`）与 WAF 适配层 `waf/cmdi_http.c`（取参解码、十六进制、base64、`find_ci`）全部复用；删除原先分散的 6 份重复实现（`hexv`×3、`lower_ch`×2、`b64_val`×2、`ci_contains`/`find_ci` 各一份）。
 - **执行原语名称表单一来源**：`CMDI_EXEC_SINKS[5]`（名称 + 是否允许裸函数名）定义于 `cmdi_classify.c`，`is_code_exec_sink()` 的裸函数名识别、引擎方法式调用解析、`expects_script_first_arg()` 首参脚本判定共用，消除 3 处重复字面量列表。
 - **HTTP 报文头解析统一**：WAF 适配层新增 `cmdi_http_head_end` / `cmdi_http_request_line` / `cmdi_http_header`（`include/cmdi_http.h`），`cmdi_http_inspect` 与参考服务 `cmdi_wafd` 共用同一请求行/头部/空行解析；`cmdi_wafd.c` 删除自带的 `find_hdr_end` / `find_header` / `parse_request_line` 三份重复解析（-43 行）。
-- **规则 schema 跨语言去重**：`tools/rulec.py` 不再硬编码 `MAGIC` / `FORMAT_VERSION` / `FEAT_FLAGS` / `CAT*` / `ARG*`，改为直接从 `include/cmdi_v2.h` 与 `src/cmdi_internal.h` 解析；仅保留编译进规则包头的策略数据（`WEIGHT_LUT` / `ADJ` / `SYNTAX_PARAMS`）在 Python 侧。生成的 `cmdi_rules.blob` 逐字节一致（`crc32=0xb50f85a5`、`sha256=05a1cad7...`）。
+- **规则 schema 跨语言去重**：`tools/rulec.py` 不再硬编码 `MAGIC` / `FORMAT_VERSION` / `FEAT_FLAGS` / `CAT*` / `ARG*`，改为直接从 `include/cmdi.h` 与 `src/cmdi_internal.h` 解析；仅保留编译进规则包头的策略数据（`WEIGHT_LUT` / `ADJ` / `SYNTAX_PARAMS`）在 Python 侧。生成的 `cmdi_rules.blob` 逐字节一致（`crc32=0xb50f85a5`、`sha256=05a1cad7...`）。
 - **CLI 输入转义解码加固**：`src/cmdi_cli.c` 的 `decode_escapes()` 统一做容量检查（写入前预留 NUL），修复长输入截断时可能的 1 字节越界与转义分支未检查容量的隐患。
 - 回归：`make test` / `make eval` / `make asan` / BlazeHTTP 全量重跑，全部指标保持不变（TPR 167/170、FPR 0/122、whiteFP 0/33,219、cmd 41/41、latency ~0.44–0.46 µs/eval）。
 

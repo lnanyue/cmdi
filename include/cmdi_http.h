@@ -2,7 +2,7 @@
  * cmdi_http.h — WAF 框架侧 HTTP/1.x 上下文适配层（可选组件，不属于命令注入引擎库）
  *
  * 边界：
- *   libcmdi_v2（引擎库）只负责“单条命令串”检查（cmdi_eval），不感知 HTTP。
+ *   libcmdi（引擎库）只负责“单条命令串”检查（cmdi_eval），不感知 HTTP。
  *   本适配层位于 WAF 框架层，负责从原始 HTTP/1.x 请求取参与有界解码，再逐值调用
  *   cmdi_eval 并汇总最高分；独立编译为 libcmdi_http.a（waf/cmdi_http.c）。
  *
@@ -17,7 +17,7 @@
 
 #include <stdbool.h>
 
-#include "cmdi_v2.h"
+#include "cmdi.h"
 
 #ifdef __cplusplus
 extern "C" {

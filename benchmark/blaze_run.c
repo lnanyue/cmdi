@@ -17,7 +17,7 @@
 #include <sys/stat.h>
 #include <time.h>
 
-#include "cmdi_v2.h"
+#include "cmdi.h"
 #include "cmdi_http.h"
 
 typedef struct {

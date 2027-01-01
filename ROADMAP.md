@@ -1,4 +1,4 @@
-# cmdi_v2 P0 路线图与排期（文法解析 → 第三方基准）
+# cmdi P0 路线图与排期（文法解析 → 第三方基准）
 
 > **执行状态（2026-12-26）**：**Stage A（A0–A4）已完成**，v3 规则包冻结（`format_version=3`，**437 条**，19,088 B，`checksum=0xb50f85a5`，`sha256=05a1cad7...`）；**Stage B（B0–B4）已执行完成**：BlazeHTTP 全量 33,877 文件 0 error，阈值 60 白样本误报 **0/33,219（0.0000%）**、命令注入子集 **41/41（100%）**（V3.3 补齐，见 §12）；已交付可部署 HTTP 检测服务 `cmdi_wafd`、共享库/安装目标与压测（~42k QPS）。执行记录见 §8/§9/§11。
 > 实测：292 语料 TPR **167/170 = 98.2%**、FPR **0/122 = 0.0%**（阈值 60）；语法对抗 **35/35 = 100%**；困难正常 90 条误报 **0/90**；延迟 **~270 ns/eval**（`-O2`，300,000 次）；ASan/UBSan 全语料 + 30 万 fuzz 通过；自测 25 正例 + 7 规则包完整性用例全过。执行记录见 §8。
@@ -36,7 +36,7 @@
 
 | 编号 | 任务 | 人日 | 周次 | 交付物 | 通过门槛（Gate） |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **A0** | 设计冻结：文法子集清单（引号/转义/展开/`$( )`/`$(( ))`/`${}`/列表/管道/重定向/函数/保留字/花括号）、AST 节点定义、错误恢复策略、性能预算、API 与 blob v3 兼容约定；规则包 v3 布局草案（`format_version=3`） | 2 | W1 一–二 | `docs/grammar_design.md`、`include/cmdi_v2.h` 增量说明、`src/cmdi_ast.h` | **G0**：评审确认子集边界（明确不做的文法）、AST 覆盖 23 个恶意技术族、每阶段性能预算书面化 |
+| **A0** | 设计冻结：文法子集清单（引号/转义/展开/`$( )`/`$(( ))`/`${}`/列表/管道/重定向/函数/保留字/花括号）、AST 节点定义、错误恢复策略、性能预算、API 与 blob v3 兼容约定；规则包 v3 布局草案（`format_version=3`） | 2 | W1 一–二 | `docs/grammar_design.md`、`include/cmdi.h` 增量说明、`src/cmdi_ast.h` | **G0**：评审确认子集边界（明确不做的文法）、AST 覆盖 23 个恶意技术族、每阶段性能预算书面化 |
 | **A1** | Shell 词法 + CFG 核心：手写递归下降 + 状态机，支持错误恢复（非法输入仍产出部分 AST）；替换 `scan_stream`/`eval_word`/`Tok`；保留 16 帧/深度 4 护栏 | 8 | W1 三–W2 五 | `src/cmdi_parser.c` + `src/cmdi_parser.h`、黄金测试 | **G1**：292 条语料解析成功率 100%（170 恶意均有 AST 或显式诊断）；旧路径对照无行为回归；ASan/UBSan 清；fuzz ≥100 万；P50 ≤ 600 ns/eval |
 | **A2** | 多方言：cmd（`%var:~i,j%`、延迟展开、`for /f`、`^` 转义、`call`、`&`/`&&`/`||`）、PowerShell（管道、调用运算符 `.`/`&`、字符串插值、`-enc`、`iex`、子表达式）；新增方言用例 ≥30 条 | 5 | W3 | `src/cmdi_parser.c` 方言扩展、`corpus/dialect.tsv` | **G2**：`win` 20 条 + 方言 30 条全部命中/通过；已知注释中 P0 残余面（`%var:~i,j%`、`for /f`、延迟展开）清零 |
 | **A3** | 评分层迁移：`cmdi_engine.c` 改为从 AST 提取特征（sink 调用、危险参数、数据流从输入到 sink、命令替换/脚本串嵌套、重定向目标、包装器解包、混淆标记）；规则表从“决策者”降为“**特征/词典源**”；blob 升 v3；旧 v2 明确拒绝；影子模式双跑比 diff | 6 | W4–W5 | `src/cmdi_engine.c` 重构、`tools/rulec.py` v3、`rules/cmdi_rules.blob`(v3) | **G3**：自建 292 条 TPR ≥ 98%、FPR ≤ 1%；新增语法级对抗 35 条（变量拼命令名、八进制 ANSI-C、`for /f`、`-enc` 内容等）TSR ≥ 90%；≤ 1 μs/eval（单参数）；热路径 0 `malloc` |
@@ -44,7 +44,7 @@
 
 **Stage A 硬性约束**
 
-- 公共 API（`include/cmdi_v2.h`）签名不变，仅新增只读诊断接口（如 `cmdi_result_t` 增加 `ast_flags`，保持结构兼容）；
+- 公共 API（`include/cmdi.h`）签名不变，仅新增只读诊断接口（如 `cmdi_result_t` 增加 `ast_flags`，保持结构兼容）；
 - 热路径零 `malloc`、栈帧固定上限、超长输入（> 8 KB）走降级路径；
 - 解析器为“**检测所需子集**”，不追求 POSIX 全兼容；任何新增文法必须同时带正/反用例。
 
@@ -103,7 +103,7 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 
 | 任务 | 计划交付 | 实际交付（本工作区） | 状态 |
 | :--- | :--- | :--- | :--- |
-| A0 设计冻结 | 文法子集/AST/API/blob v3 草案 | 文法子集与事件契约冻结在 `src/cmdi_parser.h`（`CmdiParserOps` 9 个回调 + `CMP_WF_*` 词标志）；表现层用**流式事件**代替显式 AST 节点（零节点上限、零分配，语义等价于“解析即求值”）；blob v3 在 `src/cmdi_internal.h` / `include/cmdi_v2.h` 定义 | ✅ G0 |
+| A0 设计冻结 | 文法子集/AST/API/blob v3 草案 | 文法子集与事件契约冻结在 `src/cmdi_parser.h`（`CmdiParserOps` 9 个回调 + `CMP_WF_*` 词标志）；表现层用**流式事件**代替显式 AST 节点（零节点上限、零分配，语义等价于“解析即求值”）；blob v3 在 `src/cmdi_internal.h` / `include/cmdi.h` 定义 | ✅ G0 |
 | A1 Shell 词法 + CFG | `cmdi_parser.c`，292 语料 100% 解析、无回归 | 手写词法状态机 + 递归下降（`script/list/pipeline/simple`、子壳/命令替换/重定向/heredoc/保留字/引号/ANSI-C/cmd/PowerShell 转义）；16 帧 + 深度 16 护栏；292 条 0 崩溃、解析全程覆盖 | ✅ G1 |
 | A2 多方言 | `win` 20 + 方言 30 例 | cmd `%VAR%`/`%VAR:~i,j%`/`!VAR!`/`/c`/`^`/`for /f` 子命令、PowerShell `-enc`/`-EncodedCommand`（base64→UTF-16LE 解码递归）、`$'...'` 八进制/`\x`、`%COMSPEC%` 变量命令、`{a,b}` 花括号展开；方言用例并入 `corpus/syntax_adv.tsv`（35 条，含 win/dialect/decode 等） | ✅ G2 |
 | A3 评分层迁移 | 引擎回调驱动 + v3 规则包 + 特性开关 | `src/cmdi_engine.c` 重写为解析器回调驱动；blob 升 v3（`feat_flags=0x3F`、`syntax_params=[110,25,150,2]`）；新增 `syntax` 诊断位（`CMDI_SYN_*`）与 6 类还原/解码评分特性（WinVar/ANSI/VarSplice/VarCmd/Base64-Enc/Keywords）；**TPR 98.2%（167/170）、FPR 0.0%（0/122）、对抗 35/35、困难正常 0/90、约 270 ns/eval、热路径 0 malloc** | ✅ G3 |
@@ -132,7 +132,7 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **B1 结果**：阈值 60 白样本误报 0（0.0000%）；命令注入子集 28/39（71.8%）；残余漏检类型已在 REPORT §2 列明（单引号包裹、空反引号拼接、纯 base64 无提示、端点上下文型 `-c id` 等）。
 - **B2 HTTP 上下文层**：`src/cmdi_http.c`（`cmdi_http_inspect`）实现 path/query/form/JSON/multipart/cookie/header 提取、多层 URL 与 `\uXXXX` 解码、GraphQL/二进制/压缩体跳过、零 malloc；`--http`/`--fuzz-http` 接入 CLI 与 ASan。
 - **B3 可部署服务**：`service/cmdi_wafd.c` 固定线程池 + 有界队列 + keep-alive + chunked + 反代 + `/metrics` `/healthz` + JSON 日志 + SIGHUP 原子热加载（失败保留旧包）+ SIGTERM 优雅退出；`tools/test_service.py` 12 项集成测试。
-- **B4 工程化**：共享库（`-fvisibility=hidden`，仅导出 12 个 CMDI_API 符号）、`make shared/service/bench/install`、`cmdi_v2.pc`、`benchmark/loadgen.c`（~42k QPS，p99 369 µs）；规则包 437 条 / 19,088 B / `checksum=0xb50f85a5` / `sha256=05a1cad7aba9e65b...`。
+- **B4 工程化**：共享库（`-fvisibility=hidden`，仅导出 12 个 CMDI_API 符号）、`make shared/service/bench/install`、`cmdi.pc`、`benchmark/loadgen.c`（~42k QPS，p99 369 µs）；规则包 437 条 / 19,088 B / `checksum=0xb50f85a5` / `sha256=05a1cad7aba9e65b...`。
 - **剩余（商用化后续）**：全攻击品类检测、控制台/集群、真实流量负样本与阈值再校准、规则/策略运营体系（对应 §6 差距清单中未做项）。
 
 ## 12. V3.3 召回补齐（2026-12-26，Stage B 收口）
@@ -145,7 +145,7 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 
 ## 13. V3.4 边界收敛与语义补盲（2026-12-26）
 
-- **边界**：`src/cmdi_http.c` → `waf/cmdi_http.c` + `include/cmdi_http.h` → 独立 `libcmdi_http.a`；`libcmdi_v2` 只含 parser/engine/ruleset（无 HTTP 依赖，共享库导出 9 个核心 API）；`cmdi_wafd`/CLI/`blaze_run` 显式链接两库；安装两个头文件、两个静态库与 `cmdi_v2.pc`/`cmdi_http.pc`；版本 3.4.0（API 4）。
+- **边界**：`src/cmdi_http.c` → `waf/cmdi_http.c` + `include/cmdi_http.h` → 独立 `libcmdi_http.a`；`libcmdi` 只含 parser/engine/ruleset（无 HTTP 依赖，共享库导出 9 个核心 API）；`cmdi_wafd`/CLI/`blaze_run` 显式链接两库；安装两个头文件、两个静态库与 `cmdi.pc`/`cmdi_http.pc`；版本 3.4.0（API 4）。
 - **语义/覆盖边界**：未知命令实参证据（系统路径 100 / `/tmp` 等 65 / 孤立 50 告警；`-c` 脚本参数递归）、运行期转义构造还原、here-string/heredoc 解释器脚本递归、非解释器 heredoc 数据体隔离（同时修复原 `arm_heredoc` 非空体未生效缺陷）。
 - **验证**：自建 292 语料 167/170、FPR 0/122、困难正常 0/90、对抗 35/35 不变；BlazeHTTP 阈值 60 白样本 0/33,219、cmd 41/41；自测 38+7、服务 15 项、ASan + 30 万 fuzz + 10 万 HTTP fuzz 全过；延迟约 0.5 µs/eval。
 

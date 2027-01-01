@@ -33,8 +33,8 @@ EXPECTED_RULES = 437
 
 
 def _load_c_schema():
-    """规范常量单一来源：直接从 C 头（cmdi_v2.h / cmdi_internal.h）解析，不在此重复定义。"""
-    api = (ROOT / "include" / "cmdi_v2.h").read_text(encoding="utf-8")
+    """规范常量单一来源：直接从 C 头（cmdi.h / cmdi_internal.h）解析，不在此重复定义。"""
+    api = (ROOT / "include" / "cmdi.h").read_text(encoding="utf-8")
     internal = (ROOT / "src" / "cmdi_internal.h").read_text(encoding="utf-8")
 
     def grab(pattern, text, what):

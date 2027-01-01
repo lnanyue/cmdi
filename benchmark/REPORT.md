@@ -1,6 +1,6 @@
 # Stage B 第三方基准报告（BlazeHTTP 全量，V3.5）
 
-> 对象：`cmdi_v2` V3.5（引擎库 `libcmdi_v2` + WAF 适配层 `libcmdi_http.a`；`rules/cmdi_rules.blob` 437 条规则，19,088 B，`checksum=0xb50f85a5`，`sha256=05a1cad7aba9e65b...`）
+> 对象：`cmdi` V3.5（引擎库 `libcmdi` + WAF 适配层 `libcmdi_http.a`；`rules/cmdi_rules.blob` 437 条规则，19,088 B，`checksum=0xb50f85a5`，`sha256=05a1cad7aba9e65b...`）
 > 语料：chaitin/blazeHTTP（commit `afc88a94d03db1cd52156c34c3c9c58053c9f658`）`testcases/` 共 33,877 个文件：`.white` 33,219、`.black` 658、其它 1。
 > 运行器：`benchmark/blaze_run.c` 逐文件读取原始 HTTP/1.1 报文 → WAF 适配层 `cmdi_http_inspect()`（`waf/cmdi_http.c`，不属于引擎库）；单线程全量 ~2.5 s，**0 error**。
 
@@ -80,7 +80,7 @@ BLAZEHTTP_DIR=/tmp/blazehttp bash benchmark/run_bench.sh
 
 ### 5.1 V3.4 复核
 
-- 边界收敛（HTTP 适配层移出 `libcmdi_v2`）后重跑全量：阈值 60 白样本误报 **0/33,219**、黑样本命中 46/658、命令注入子集 **41/41=100%**，与 V3.3 一致；自建集 167/170、FPR 0/122、困难正常 0/90、语法对抗 35/35 均保持。
+- 边界收敛（HTTP 适配层移出 `libcmdi`）后重跑全量：阈值 60 白样本误报 **0/33,219**、黑样本命中 46/658、命令注入子集 **41/41=100%**，与 V3.3 一致；自建集 167/170、FPR 0/122、困难正常 0/90、语法对抗 35/35 均保持。
 - V3.4 语义增强曾因“未知命令 + 普通 URL”导致白样本 97 条误报（CSP 指令、Markdown 链接、YAML 文档），按语义收紧为“干净敏感路径 / 临时路径 / 可执行扩展名 URL + 未知命令名形态校验”后归零；阈值 40 的 109 条保持不变。
 
 ### 5.2 V3.5 语义事实层复核

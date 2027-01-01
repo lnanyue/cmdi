@@ -34,7 +34,7 @@
 #ifndef CMDI_INTERNAL_H
 #define CMDI_INTERNAL_H
 
-#include "cmdi_v2.h"
+#include "cmdi.h"
 #include "cmdi_util.h"
 
 #define CMDI_NUM_CATEGORIES 16

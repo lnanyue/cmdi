@@ -1,7 +1,7 @@
 /*
- * waf/cmdi_http.c — WAF 框架侧 HTTP/1.x 上下文适配层（可选组件，不属于 libcmdi_v2 引擎库）
+ * waf/cmdi_http.c — WAF 框架侧 HTTP/1.x 上下文适配层（可选组件，不属于 libcmdi 引擎库）
  *
- * 职责边界：引擎库 libcmdi_v2 只做“单条命令串”检查（cmdi_eval），不解析、不解码 HTTP。
+ * 职责边界：引擎库 libcmdi 只做“单条命令串”检查（cmdi_eval），不解析、不解码 HTTP。
  * 本文件属于 WAF 框架层（协议/上下文层），把引擎接入 HTTP 请求语义，编译为独立
  * libcmdi_http.a（见 include/cmdi_http.h）。上层可替换为自有 HTTP 解析器，直接调用 cmdi_eval。
  *

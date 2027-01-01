@@ -15,7 +15,7 @@
 | **代码缺陷** | 共确认 **18 项**（P0 × 2、P1 × 6、P2 × 10），其中 **P0-1 为远程 DoS 死循环**、**P0-2 为可绕过截断**，均在原文代码上实测复现。 |
 | **误报率 / 检出率（原文 demo）** | 同一 292 条语料、阈值 60 下：**TPR 40.6%（69/170），FPR 3.3%（4/122）**，并出现 **1 例解析器死循环**；文档自带的 7 条用例中第 6 条本身只得到 45 分（LOW，漏报）。 |
 | **修复后（V2.1）** | **TPR 97.7%（166/170），FPR 0.8%（1/122）**，292 条语料 + 30 万 fuzz 无崩溃/无 UB；432 条规则独立规则包 `rules/cmdi_rules.blob` 实测 **19,056 B（18.61 KiB）**，平均 **280 ns/eval**。 |
-| **落地形态** | 权责分离：公共 API（`include/cmdi_v2.h`）/ 检测引擎（`cmdi_engine.c`，无 IO、不感知规则来源）/ 规则集（`cmdi_ruleset.c`，加载校验查表）/ 独立规则文件（`rules/rules.yaml` → `rules/cmdi_rules.blob`）/ 独立 CLI（`cmdi_cli.c`）；规则包带魔数、版本、布局与 CRC32 校验，损坏即拒绝加载 |
+| **落地形态** | 权责分离：公共 API（`include/cmdi.h`）/ 检测引擎（`cmdi_engine.c`，无 IO、不感知规则来源）/ 规则集（`cmdi_ruleset.c`，加载校验查表）/ 独立规则文件（`rules/rules.yaml` → `rules/cmdi_rules.blob`）/ 独立 CLI（`cmdi_cli.c`）；规则包带魔数、版本、布局与 CRC32 校验，损坏即拒绝加载 |
 | **总体判定** | 原实现**不能直接照抄上线**；架构保留、缺陷修复后可以落地 —— 已按修复版实现并评测（见 `README.md`、`results/report.md`）。 |
 
 ---
@@ -105,7 +105,7 @@
 
 ## 4. 修复版相对原文的设计变更清单
 
-职责边界：公共 API `include/cmdi_v2.h`；引擎 `src/cmdi_engine.c`（不感知规则来源、无 IO、热路径零分配）；规则集 `src/cmdi_ruleset.c`（加载校验/查表）；规则源与规则包 `rules/rules.yaml` → `rules/cmdi_rules.blob`（`tools/rulec.py` 编译，运行期加载）；CLI `src/cmdi_cli.c`（独立可执行）。上一版“单文件 + 编译期嵌入规则数组”的临时形态已废弃。
+职责边界：公共 API `include/cmdi.h`；引擎 `src/cmdi_engine.c`（不感知规则来源、无 IO、热路径零分配）；规则集 `src/cmdi_ruleset.c`（加载校验/查表）；规则源与规则包 `rules/rules.yaml` → `rules/cmdi_rules.blob`（`tools/rulec.py` 编译，运行期加载）；CLI `src/cmdi_cli.c`（独立可执行）。上一版“单文件 + 编译期嵌入规则数组”的临时形态已废弃。
 
 | 变更 | 原因 |
 | :--- | :--- |
@@ -114,7 +114,7 @@
 | 求值器增加：重定向目标定级、包装器解包、脚本串递归、`{ }` 关键字/花括号展开、`mkfs.*` 别名 | 修复 D4/D5/D12；`nested_script`/`wrapper`/`redirect` 召回从 14%–29% 提到 100% |
 | 规则表 432 条落地（11 类、16 种参数类型 2-bit 权重），生成器校验唯一性/总数 | 修复 D18；原文的 0.42 负载因子与内存表变为真实可验证 |
 | 槽位 16 B 定长、32-bit 哈希 + 全串比对 | 使 §2 的 16,384 B 槽表成立（D9），实测 blob 19,056 B |
-| **按权责拆分**：`libcmdi_v2.a`（引擎 + 规则集）+ `rules/cmdi_rules.blob`（规则数据，运行期加载）+ `cmdi_cli`（工具） | 上一版单文件混装引擎/规则/CLI 无法独立升级规则与审计边界；现规则（含 LUT 与邻接矩阵）与引擎完全解耦，规则包经魔数/版本/布局/CRC32/槽内容五层校验后才参与检测（`rules/README.md` §4） |
+| **按权责拆分**：`libcmdi.a`（引擎 + 规则集）+ `rules/cmdi_rules.blob`（规则数据，运行期加载）+ `cmdi_cli`（工具） | 上一版单文件混装引擎/规则/CLI 无法独立升级规则与审计边界；现规则（含 LUT 与邻接矩阵）与引擎完全解耦，规则包经魔数/版本/布局/CRC32/槽内容五层校验后才参与检测（`rules/README.md` §4） |
 | 抑制开关按文档语义改为**输入级预扫描**关闭 | 对齐 §三§3 声明（D8） |
 | 评分口径显式化：MEDIUM 60 / HIGH 100 / CRITICAL 150；`id` 等校准至 60；脚本语言解释器 `-c/-e` 开关档位降为 1 | 消除 `; id` 无法告警（D16），同时避免 `python -c "print(1)"` 类示例文本误报 |
 

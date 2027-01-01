@@ -1,7 +1,7 @@
 /*
  * cmdi_ruleset.c — 规则集职责：二进制规则包(Flat Blob)的加载、完整性校验、命令查表
  *
- * 只依赖 cmdi_v2.h + cmdi_internal.h；不包含任何检测逻辑、不包含规则数据本身。
+ * 只依赖 cmdi.h + cmdi_internal.h；不包含任何检测逻辑、不包含规则数据本身。
  * 规则包由 tools/rulec.py 从 rules/rules.yaml 编译生成，运行期以文件形式独立分发。
  */
 #include <stdio.h>

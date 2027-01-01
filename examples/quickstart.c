@@ -1,8 +1,8 @@
 /*
- * examples/quickstart.c — cmdi_v2 引擎库最小集成示例
+ * examples/quickstart.c — cmdi 引擎库最小集成示例
  *
  * 仓库内构建运行：make example
- * 或手动编译：cc -std=c11 -Iinclude examples/quickstart.c build/libcmdi_v2.a -o quickstart
+ * 或手动编译：cc -std=c11 -Iinclude examples/quickstart.c build/libcmdi.a -o quickstart
  *             ./quickstart rules/cmdi_rules.blob
  *
  * 只需三步：加载规则包 → 逐条求值 → 按 score 判定。阈值由调用方按业务风险选定
@@ -11,7 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <cmdi_v2.h>
+#include <cmdi.h>
 
 #define WARN_SCORE  60u
 #define BLOCK_SCORE 100u

@@ -1,4 +1,4 @@
-# cmdi_v2 命令规则表（YAML 源文件，编译为 rules/cmdi_rules.blob，勿手改 blob）
+# cmdi 命令规则表（YAML 源文件，编译为 rules/cmdi_rules.blob，勿手改 blob）
 # 编译：python3 tools/rulec.py    校验：python3 tools/rulec.py --check
 #
 # 字段说明

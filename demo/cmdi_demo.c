@@ -1,16 +1,3 @@
-/*
- * demo/cmdi_demo.c — cmdi 命令注入检测引擎演示程序（仅依赖公共 API include/cmdi.h）
- *
- * 构建与运行：
- *   make demo                                        # 内置演示用例
- *   ./build/cmdi_demo                                # 同上
- *   ./build/cmdi_demo -i                             # 交互模式（:q 退出）
- *   ./build/cmdi_demo -e '127.0.0.1; cat /etc/passwd'
- *   ./build/cmdi_demo -f payloads.txt
- *
- * 演示程序只做“检测结果展示”：调用 cmdi_eval → 按 score 映射为 ALLOW/WARN/BLOCK
- * （60 告警、100 拦截），不做任何协议解析；规则表已编译进引擎（规则即代码）。
- */
 #define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
 #include <stdint.h>
@@ -29,7 +16,7 @@
 
 typedef struct {
     const char *input;
-    int         want; /* 0=ALLOW, 1=WARN, 2=BLOCK */
+    int         want;
 } DemoCase;
 
 static const DemoCase SHOWCASE[] = {
@@ -69,7 +56,6 @@ static int class_of(uint16_t score) {
     return 0;
 }
 
-/* 把不可见字符渲染为可见转义，避免终端输出被换行/控制字节打乱 */
 static void preview(const char *s, char *out, size_t cap) {
     size_t n = 0;
     for (size_t i = 0; s[i] && n + 2 < cap; i++) {
@@ -83,7 +69,6 @@ static void preview(const char *s, char *out, size_t cap) {
     out[n] = '\0';
 }
 
-/* 语法特征位图转可读名称（如 VAR_SPLICE|ANSI_DECODE） */
 static void fmt_syntax(uint16_t syn, char *out, size_t cap) {
     static const struct { uint16_t bit; const char *name; } NAMES[] = {
         { CMDI_SYN_KEYWORD, "KEYWORD" }, { CMDI_SYN_ASSIGN, "ASSIGN" },

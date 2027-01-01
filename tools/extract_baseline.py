@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """从原始设计文档中抽取 C 代码块，生成 baseline/doc_original.inc（仅用于对照评测，不做任何改动）。"""
 import re
 import sys

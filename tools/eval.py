@@ -1,4 +1,3 @@
-#!/usr/bin/env python3
 """在 corpus/corpus.tsv 上对照评测原始实现（baseline）与修复版（fixed V3）。
 
 基线解析器对超长单 Token 会死循环（见 AUDIT.md D5），因此基线按单条用例子进程 + 超时执行，
@@ -24,7 +23,6 @@ BASE_BIN = BUILD / "baseline_runner"
 THRESHOLDS = [40, 60, 80, 100, 120]
 ALARM_T = 60
 
-
 def read_tsv(path):
     """读取 label/tech/payload 三列语料 TSV（跳过空行与 # 注释）。"""
     rows = []
@@ -34,17 +32,14 @@ def read_tsv(path):
             rows.append((int(label), tech, payload))
     return rows
 
-
 def load_corpus():
     return read_tsv(CORPUS)
-
 
 def run_tsv(path):
     """用 fixed 引擎跑语料 TSV，返回逐行结果（label tech score level reason cmd）。"""
     p = subprocess.run([str(FIXED_BIN), "-f", str(path)],
                        capture_output=True, text=True, check=True)
     return [ln.split("\t") for ln in p.stdout.splitlines()]
-
 
 def run_fixed(rows):
     subprocess.run([str(FIXED_BIN), "--selftest"], capture_output=True, text=True, check=True)
@@ -56,7 +51,6 @@ def run_fixed(rows):
         res.append(dict(score=int(f[2]), level=f[3], reason=f[4], cmd=f[5]))
     return res
 
-
 def run_adv():
     """Stage A 语法/方言对抗集（35 条，全部为恶意）：不依赖 baseline，仅看 fixed 命中。"""
     if not ADV_CORPUS.exists():
@@ -67,7 +61,6 @@ def run_adv():
     hit = sum(1 for f in parsed if int(f[2]) >= ALARM_T)
     miss = [f"{rows[i][2]} (score={f[2]})" for i, f in enumerate(parsed) if int(f[2]) < ALARM_T]
     return dict(total=len(rows), hit=hit, tsr=round(hit / len(rows), 4), miss=miss)
-
 
 def run_hard_benign():
     """困难正常样本集（90 条：代码/文档/日志/URL/自然语言等，全 label=0）：只看 fixed 误报。"""
@@ -81,7 +74,6 @@ def run_hard_benign():
     return dict(total=len(rows), fp=len(fp_items),
                 fpr=round(len(fp_items) / len(rows), 4) if rows else 0.0, fp_items=fp_items)
 
-
 def run_baseline(rows, timeout=1.0):
     res = []
     with tempfile.TemporaryDirectory() as td:
@@ -91,12 +83,10 @@ def run_baseline(rows, timeout=1.0):
             try:
                 p = subprocess.run([str(BASE_BIN), str(tf)], capture_output=True, text=True, timeout=timeout)
                 parts = p.stdout.rstrip("\n").split("\t")
-                # label tech payload score level cmd
                 res.append(dict(score=int(parts[3]), level=parts[4], reason="-", cmd=parts[5]))
             except subprocess.TimeoutExpired:
                 res.append(dict(score=0, level="HANG", reason="PARSER_INFINITE_LOOP", cmd="-"))
     return res
-
 
 def metrics(rows, res, t):
     mal = [(c, r) for c, r in zip(rows, res) if c[0] == 1]
@@ -106,7 +96,6 @@ def metrics(rows, res, t):
     return dict(t=t, tp=tp, mal=len(mal), fn=len(mal) - tp,
                 fp=fp, ben=len(ben), tn=len(ben) - fp,
                 tpr=round(tp / len(mal), 4), fpr=round(fp / len(ben), 4))
-
 
 def family_table(rows, res, t):
     fam = defaultdict(lambda: [0, 0])
@@ -118,14 +107,12 @@ def family_table(rows, res, t):
             fam[c[1]][0] += 1
     return {k: dict(hit=v[0], total=v[1], recall=round(v[0] / v[1], 3)) for k, v in fam.items()}
 
-
 def bench(cmd_prefix, corpus_path, iters):
     p = subprocess.run(cmd_prefix + ["-b", str(corpus_path), str(iters)],
                        capture_output=True, text=True, check=True)
     line = p.stdout.strip()
     ns = float(line.split("avg=")[1].split("ns/eval")[0].strip())
     return line, ns
-
 
 def main():
     rows = load_corpus()
@@ -140,7 +127,6 @@ def main():
 
     assert len(fixed) == len(base) == len(rows)
 
-    # 保存逐条结果
     with open(RES / "fixed.tsv", "w", encoding="utf-8") as f:
         f.write("label\ttechnique\tscore\tlevel\treason\tcmd\n")
         for c, r in zip(rows, fixed):
@@ -163,7 +149,6 @@ def main():
                if c[0] == 0 and r["score"] >= ALARM_T]
     hangs = [(c[1], len(c[2]), r["score"]) for c, r in zip(rows, base) if r["level"] == "HANG"]
 
-    # 延迟基准：fixed 用全量语料；baseline 排除会触发死循环的超长 Token 样本
     info_out = subprocess.run([str(FIXED_BIN), "--info"], capture_output=True, text=True, check=True).stdout
     no_hang_path = BUILD / "corpus_nohang.tsv"
     with open(no_hang_path, "w", encoding="utf-8") as f:
@@ -298,7 +283,6 @@ PowerShell/编码载荷（`-enc`/`-EncodedCommand` base64→UTF-16LE 递归）�
         fixed_ns=fixed_ns, base_ns=base_ns, adv=adv, hard_benign=hard,
         fixed_bench=fixed_bench_line, base_bench=base_bench_line,
     ), ensure_ascii=False, indent=2))
-
 
 if __name__ == "__main__":
     main()

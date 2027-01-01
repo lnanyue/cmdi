@@ -1,10 +1,3 @@
-# cmdi — 命令注入检测引擎：构建、对照评测、共享库、安装与内存安全检查
-#
-# 产物边界：
-#   libcmdi.a / libcmdi.{so,dylib} = 纯命令检测引擎（parser + engine + classify/decode + rules）
-#   规则即代码：规则表与评分配置编译在 src/cmdi_rules_data.c，随引擎库分发，无外部规则包
-#   build/cmdi                     = 命令行工具（仅链接引擎静态库，不属于引擎库）
-#   build/cmdi_demo                = 演示程序（静态链接引擎库，make demo 运行）
 CC      ?= gcc
 CFLAGS  ?= -O2 -std=c11 -Wall -Wextra -Wshadow -Wconversion -Iinclude -Isrc
 PY      ?= python3
@@ -25,12 +18,10 @@ PARSER_SRC  := src/cmdi_parser.c
 RULES_SRCS  := src/cmdi_rules.c src/cmdi_rules_data.c
 CLI_SRC     := src/cmdi_cli.c
 DEMO_SRC    := demo/cmdi_demo.c
-# 引擎库 = parser（文法）+ engine（状态机/结算）+ classify/decode（词分类/解码）+ rules（规则即代码）
 CORE_OBJS   := $(BUILD)/cmdi_engine.o $(BUILD)/cmdi_classify.o $(BUILD)/cmdi_decode.o \
                $(BUILD)/cmdi_parser.o $(BUILD)/cmdi_rules.o $(BUILD)/cmdi_rules_data.o
 LIB         := $(BUILD)/libcmdi.a
 
-# 共享库：Linux 为 .so（带 SONAME 与版本脚本，仅导出公共 API）；macOS 为 .dylib
 ifeq ($(UNAME_S),Darwin)
   SHARED_LIB := $(BUILD)/libcmdi.dylib
   SHARED_FLAGS := -dynamiclib -install_name @rpath/libcmdi.dylib \
@@ -47,7 +38,6 @@ LIB_CFLAGS := $(CFLAGS) -fPIC -fvisibility=hidden
 
 all: $(LIB) $(SHARED_LIB) $(BUILD)/cmdi
 
-# ---- 演示程序（内置用例 / 交互 / 单条 / 批量）与最小集成示例 ----
 $(BUILD)/cmdi_demo: $(DEMO_SRC) $(LIB) include/cmdi.h | $(BUILD)
 	$(CC) $(CFLAGS) $(DEMO_SRC) $(LIB) -o $@
 
@@ -67,7 +57,6 @@ $(BUILD)/quickstart: $(EXAMPLE_SRC) $(LIB) include/cmdi.h | $(BUILD)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-# ---- 引擎库（parser + engine + classify/decode + 编译进库的规则表；不含协议层、CLI 与测试数据） ----
 EVAL_HDR := src/cmdi_eval.h src/cmdi_util.h src/cmdi_internal.h src/cmdi_parser.h include/cmdi.h
 
 $(BUILD)/cmdi_engine.o: src/cmdi_engine.c $(EVAL_HDR) | $(BUILD)
@@ -91,7 +80,6 @@ $(BUILD)/cmdi_rules_data.o: src/cmdi_rules_data.c src/cmdi_internal.h include/cm
 $(LIB): $(CORE_OBJS)
 	$(AR) rcs $@ $(CORE_OBJS)
 
-# ---- 共享库（导出符号仅 CMDI_API，可用 nm -D 检查） ----
 ifeq ($(UNAME_S),Darwin)
 $(SHARED_LIB): $(CORE_OBJS) | $(BUILD)
 	$(CC) $(SHARED_FLAGS) $(CORE_OBJS) -o $@
@@ -103,17 +91,14 @@ $(SHARED_LIB): $(CORE_OBJS) | $(BUILD)
 endif
 shared: $(SHARED_LIB)
 
-# ---- 命令行工具（独立可执行，仅链接引擎库） ----
 $(BUILD)/cmdi: $(CLI_SRC) $(LIB) include/cmdi.h | $(BUILD)
 	$(CC) $(CFLAGS) $(CLI_SRC) $(LIB) -o $@
 
-# ---- 对照基线运行器 ----
 $(BUILD)/baseline_runner: baseline/baseline_runner.c baseline/doc_original.inc | $(BUILD)
 	$(CC) -O2 -std=c11 -Wall -Wextra baseline/baseline_runner.c -o $@
 
 baseline: $(BUILD)/baseline_runner
 
-# ---- 测试 / 评测 / 安全检查 ----
 test: $(BUILD)/cmdi $(BUILD)/cmdi_demo $(SELFTEST)
 	./$(BUILD)/cmdi --selftest
 	./$(BUILD)/cmdi --info
@@ -129,7 +114,6 @@ asan: $(CORPUS) $(SELFTEST) | $(BUILD)
 	./$(BUILD)/cmdi_asan -f $(CORPUS) > /dev/null
 	./$(BUILD)/cmdi_asan --fuzz 300000
 
-# ---- 安装（引擎库 + 头文件 + pkg-config + CLI + 自测用例） ----
 $(BUILD)/cmdi.pc: Makefile | $(BUILD)
 	@printf '%s\n' \
 	  'prefix=$(PREFIX)' \

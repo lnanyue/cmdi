@@ -182,8 +182,8 @@
     },
     "miss": [],
     "fp": [],
-    "bench_line": "payloads=292 iters=300000 total=141.454 ms  avg=471.5 ns/eval  sink=20323297",
-    "ns_per_eval": 471.5
+    "bench_line": "payloads=292 iters=300000 total=139.463 ms  avg=464.9 ns/eval  sink=20323297",
+    "ns_per_eval": 464.9
   },
   "syntax_adv": {
     "total": 35,
@@ -405,9 +405,9 @@
         0
       ]
     ],
-    "bench_line": "payloads=290 iters=300000 total=28.640 ms  avg=95.5 ns/eval  sink=9802522",
-    "ns_per_eval": 95.5,
-    "run_seconds": 2.01
+    "bench_line": "payloads=290 iters=300000 total=27.795 ms  avg=92.7 ns/eval  sink=9802522",
+    "ns_per_eval": 92.7,
+    "run_seconds": 1.93
   },
   "info": "engine=4.0.0 api=5\nrules=437 (compiled-in, no external ruleset file)\ntable_size=10488 bytes (10.24 KiB)\n"
 }

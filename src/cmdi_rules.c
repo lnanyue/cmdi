@@ -1,8 +1,3 @@
-/*
- * cmdi_rules.c — 规则表查表与引擎信息接口（规则即代码，无外部规则包）
- *
- * 规则表与评分配置编译在 cmdi_rules_data.c；本文件只提供按命令名二分查找与公开信息接口。
- */
 #include <string.h>
 
 #include "cmdi_internal.h"

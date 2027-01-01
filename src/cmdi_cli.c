@@ -1,9 +1,3 @@
-/*
- * cmdi_cli.c — 命令行工具（独立可执行，仅链接引擎静态库；使用 include/cmdi.h 公共 API）
- *
- * 规则即代码：规则表与评分配置编译在引擎库内（src/cmdi_rules_data.c），
- * CLI 不再加载规则包，也没有 -r 选项。
- */
 #define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
 #include <stdio.h>
@@ -17,13 +11,11 @@
 #define SELFTEST_LINE 65536
 #define SELFTEST_PAYLOAD 32768
 
-/* 自测用例默认路径：$CMDI_SELFTEST_TSV 优先，否则 tests/selftest.tsv */
 static const char *default_selftest_path(void) {
     const char *env = getenv("CMDI_SELFTEST_TSV");
     return (env && *env) ? env : DEFAULT_SELFTEST;
 }
 
-/* ==================== 转义与文本工具 ==================== */
 static int decode_escapes(const char *in, char *out, size_t cap) {
     if (!out || cap == 0) return 0;
     size_t o = 0;
@@ -42,21 +34,19 @@ static int decode_escapes(const char *in, char *out, size_t cap) {
                 continue;
             }
         }
-        if (o + 1 >= cap) break; /* 预留 NUL，避免截断时越界 */
+        if (o + 1 >= cap) break;
         out[o++] = in[i];
     }
     out[o] = '\0';
     return (int)o;
 }
 
-/* 剥离行尾 CR/LF（原地），返回剩余长度 */
 static size_t strip_eol(char *line) {
     size_t l = strlen(line);
     while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
     return l;
 }
 
-/* 三段 TSV 行切分：label \t tech \t raw；不足三段返回 false */
 static bool split_tsv3(char *line, char *f[3]) {
     char *t1 = strchr(line, '\t');
     if (!t1) return false;
@@ -101,7 +91,6 @@ static void print_result(const cmdi_result_t *r, const char *payload) {
            r->reason ? r->reason : "-", payload);
 }
 
-/* ==================== 模式：自测（用例数据在 tests/selftest.tsv，运行期加载） ==================== */
 static void selftest_eval_case(char *const f[6], char *payload, int *fails, int *n_eval) {
     int mn = 0, mx = 0;
     if (!parse_uint_field(f[3], &mn) || !parse_uint_field(f[4], &mx) || mn > mx) {
@@ -121,7 +110,7 @@ static void selftest_eval_case(char *const f[6], char *payload, int *fails, int 
 }
 
 static void selftest_line(char *payload, char *line, int lineno, int *fails, int *n_eval) {
-    if (lineno == 1) { /* 容忍带 BOM 的 UTF-8 TSV */
+    if (lineno == 1) {
         const unsigned char *u = (const unsigned char *)line;
         if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF)
             memmove(line, line + 3, strlen(line + 3) + 1);
@@ -175,7 +164,6 @@ static int run_selftest(void) {
     return fails ? 1 : 0;
 }
 
-/* ==================== 模式：引擎信息 ==================== */
 static int run_info(void) {
     cmdi_minfo_t mi;
     memset(&mi, 0, sizeof mi);
@@ -186,7 +174,6 @@ static int run_info(void) {
     return 0;
 }
 
-/* ==================== 模式：单条 / 批量 / 基准 / 模糊 ==================== */
 static int run_single(const char *arg) {
     char buf[32768];
     int n = decode_escapes(arg, buf, sizeof buf);
@@ -310,7 +297,6 @@ static void usage(const char *argv0) {
             argv0, argv0, DEFAULT_SELFTEST, argv0, argv0, argv0, argv0, argv0, argv0, argv0);
 }
 
-/* 无参数模式（--selftest / --info / --version）；未匹配返回 -1 */
 static int dispatch_simple(const char *mode) {
     if (strcmp(mode, "--selftest") == 0) return run_selftest();
     if (strcmp(mode, "--info") == 0) return run_info();
@@ -321,7 +307,6 @@ static int dispatch_simple(const char *mode) {
     return -1;
 }
 
-/* 带参数模式（-e / -f / -b / --fuzz）；未匹配或参数不足返回 -1 */
 static int dispatch_arg(int argc, char **argv, int i) {
     if (i + 1 >= argc) return -1;
     const char *mode = argv[i];

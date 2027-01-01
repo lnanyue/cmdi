@@ -1,10 +1,3 @@
-/*
- * cmdi_classify.c — 词级语义分类与判据（无状态纯函数，供求值引擎调用）
- *
- * 覆盖：命令名归一化（小写/basename/Windows 后缀）、参数类型分类（系统路径/URL/执行开关/
- * 临时目录/变量/glob；/etc 与 /proc 只读元数据豁免、裸主机名识别）、未知命令证据判据、
- * 代码执行原语识别、局部误报抑制判定。
- */
 #include <ctype.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -12,7 +5,6 @@
 
 #include "cmdi_eval.h"
 
-/* 命令名是否带路径形态（用于取 basename） */
 static bool is_pathlike_name(const char *tmp, size_t n) {
     if (tmp[0] == '/' || tmp[0] == '~') return true;
     if (n >= 2 && tmp[0] == '.' &&
@@ -22,14 +14,12 @@ static bool is_pathlike_name(const char *tmp, size_t n) {
            (tmp[2] == '\\' || tmp[2] == '/');
 }
 
-/* 最后一个路径分隔符之后的位置（basename 起点） */
 static size_t name_basename(const char *tmp, size_t n) {
     for (size_t k = n; k > 0; k--)
         if (tmp[k - 1] == '/' || tmp[k - 1] == '\\') return k;
     return 0;
 }
 
-/* 剥离 Windows 可执行后缀（仅小写归一化后匹配） */
 static size_t strip_win_suffix(const char *tmp, size_t st, size_t l) {
     static const char *const SUF[] = {".exe", ".com", ".bat", ".cmd"};
     for (size_t s = 0; s < sizeof(SUF) / sizeof(SUF[0]); s++) {
@@ -39,7 +29,6 @@ static size_t strip_win_suffix(const char *tmp, size_t st, size_t l) {
     return l;
 }
 
-/* 命令名归一化：ASCII 小写 + 仅路径形态取 basename + Windows 后缀剥离 */
 bool normalize_cmd(const char *w, uint16_t len, char *out, size_t cap, size_t *out_len) {
     char tmp[96];
     size_t n = 0;
@@ -59,14 +48,12 @@ static bool ci_contains(const char *w, uint16_t len, const char *needle) {
     return cmdi_ci_find(w, len, needle, strlen(needle)) != (size_t)-1;
 }
 
-/* 路径中含 ".." 段（防白名单/前缀匹配被路径穿越绕过） */
 static bool has_dotdot(const char *w, uint16_t len) {
     for (uint16_t i = 0; i + 1 < len; i++)
         if (w[i] == '.' && w[i + 1] == '.') return true;
     return false;
 }
 
-/* 临时可写目录本身（精确 /tmp、/var/tmp、/dev/shm，允许前导重复斜杠与尾部斜杠） */
 static bool tmp_root_dir(const char *w, uint16_t len) {
     if (w[0] != '/') return false;
     uint16_t k = 0;
@@ -78,7 +65,6 @@ static bool tmp_root_dir(const char *w, uint16_t len) {
            (pl == 8 && (memcmp(p, "/var/tmp", 8) == 0 || memcmp(p, "/dev/shm", 8) == 0));
 }
 
-/* 含 ".." 的路径：最后一个 ".." 之后直接进入敏感目录（/tmp/../etc/passwd）则按系统路径处理 */
 static bool dotdot_into_sensitive(const char *w, uint16_t len) {
     const char *after = NULL;
     for (uint16_t i = 0; i + 1 < len; i++)
@@ -112,8 +98,6 @@ static bool is_ipv4(const char *w, uint16_t len) {
     return parts == 3 && digits > 0;
 }
 
-/* /etc 下非凭据、非持久化的系统元数据（主机名/解析/发行版信息）：不计入敏感路径提档。
- * 仅精确豁免文件本身（允许一个尾斜杠）；含 ".." 或子路径不豁免（/etc/hosts/../shadow）。 */
 static bool benign_etc_path(const char *w, uint16_t len) {
     static const struct { const char *s; size_t n; } OK[] = {
         {"/etc/hosts", sizeof("/etc/hosts") - 1},
@@ -133,7 +117,6 @@ static bool benign_etc_path(const char *w, uint16_t len) {
     return false;
 }
 
-/* 只读系统概览伪文件：读取不泄露凭据/环境，也不构成写入链；与 benign_etc_path 同级 */
 static bool benign_proc_path(const char *w, uint16_t len) {
     static const struct { const char *s; size_t n; } OK[] = {
         {"/proc/meminfo", sizeof("/proc/meminfo") - 1},
@@ -167,7 +150,6 @@ static bool host_tld_ok(const char *w, uint16_t len, uint16_t lastlen) {
     return alpha >= 2;
 }
 
-/* 裸主机名/域名（无 scheme）：curl acs.x.com / nslookup x.domain；作为 URL 类实参参与 U 权重 */
 static bool is_bare_host(const char *w, uint16_t len) {
     if (len < 4 || len > 253) return false;
     uint16_t start = 0, lastlen = 0;
@@ -201,7 +183,6 @@ static bool long_exec_opt(const char *w, uint16_t len) {
     return ci_contains(w, len, "--no-preserve-root");
 }
 
-/* 执行开关参数（-c/-e/-d/-i/-r/--exec/--eval/--command/--decode//c//k） */
 static bool is_exec_option(const char *w, uint16_t len) {
     if (len < 2) return false;
     if (w[0] == '-') {
@@ -212,7 +193,6 @@ static bool is_exec_option(const char *w, uint16_t len) {
     return len == 2 && w[0] == '/' && memchr("ckCK", w[1], 4) != NULL;
 }
 
-/* 临时可写路径及其子路径（复用 tmp_root_dir 判断目录本身） */
 static bool path_is_tmp(const char *p, uint16_t pl) {
     if (tmp_root_dir(p, pl)) return true;
     return (pl >= 5 && memcmp(p, "/tmp/", 5) == 0) ||
@@ -237,14 +217,13 @@ static bool path_has_sys_prefix(const char *p, uint16_t pl) {
     return false;
 }
 
-/* Unix 绝对路径分类（含前导多余斜杠折叠与 .. 穿越兜底） */
 static uint8_t classify_unix_path(const char *w, uint16_t len) {
-    /* 折叠前导多余斜杠：//etc/passwd、///bin/sh 与单斜杠等价 */
+
     uint16_t k = 0;
     while (k + 1 < len && w[k] == '/' && w[k + 1] == '/') k++;
     const char *p = w + k;
     uint16_t pl = (uint16_t)(len - k);
-    /* 路径穿越兜底：/tmp/../etc/passwd、/bin/../etc/passwd */
+
     if (dotdot_into_sensitive(p, pl)) return ARG_PATH_SYS;
     if (path_is_tmp(p, pl)) return ARG_PATH_TMP;
     if (path_has_prefix(p, pl, "/etc/", 5)) return benign_etc_path(p, pl) ? ARG_PLAIN : ARG_PATH_SYS;
@@ -291,11 +270,6 @@ uint8_t classify_arg(const char *w, uint16_t len, uint8_t is_var) {
     return ARG_PLAIN;
 }
 
-/* 未知命令名是否需要“像命令名”才参与证据结算：仅字母数字/-/_（可带路径前缀、允许 ./ 开头）；
- * 以 '/' 开头的通配命令名（/bin/c?t、/usr/bin/wh*ami）同样放行，交给未知命令实参证据结算。
- * 排除 YAML/JSON 键（host:、{event:）、代码成员路径（response.body_string.contains）、
- * 标记符号（![]）、带点扩展名混淆等非命令 token，避免把配置/正文当命令。 */
-/* 未知命令名允许字符：字母数字 / _ - 路径斜杠；绝对路径形态额外允许通配 */
 static bool name_char_ok(unsigned char c, bool path) {
     if (isalpha(c)) return true;
     if (isdigit(c) || c == '_' || c == '-' || c == '/') return true;
@@ -322,7 +296,6 @@ static const struct { const char *s; uint8_t n; } URL_EXEC_EXT[] = {
     {".py", 3}, {".pl", 3}, {".elf", 4}, {".bin", 4}
 };
 
-/* URL 查询/片段/空白/引号边界 */
 static bool url_part_end(char c) {
     return c == '?' || c == '#' || c == ' ' || c == '\'';
 }
@@ -338,7 +311,6 @@ static bool url_ext_match(const char *w, uint16_t len, uint16_t i) {
     return false;
 }
 
-/* URL 以可执行/脚本扩展名结尾（下载即执行链的高危形态）：curl http://x/shell.sh */
 bool url_has_exec_ext(const char *w, uint16_t len) {
     uint16_t host = 0, slash = 0;
     if (len >= 7 && cmdi_ci_eq(w, "http://", 7)) host = 7;
@@ -358,10 +330,6 @@ bool url_has_exec_ext(const char *w, uint16_t len) {
     return false;
 }
 
-/* 未知命令的实参证据：要求实参本身是“干净的敏感目标”——
- *   系统路径：以 '/' 或盘符开头的独立路径（排除 ExePath=\Windows 这类赋值片段）；
- *   临时可写路径：/tmp/、/var/tmp/、/dev/shm/ 下的独立路径；
- *   网络：仅 http(s) 可执行/脚本扩展名 URL（普通 URL 太常见，不单独作为未知命令证据）。 */
 uint8_t unknown_arg_tier(const char *w, uint16_t len, uint8_t atype) {
     if (memchr(w, '=', len)) return 0;
     if (atype == ARG_PATH_SYS) {
@@ -375,11 +343,9 @@ uint8_t unknown_arg_tier(const char *w, uint16_t len, uint8_t atype) {
     return 0;
 }
 
-/* 参数档位下限：URL 带可执行扩展名至少 tier=3（高于多数规则的 URL tier=2） */
 uint8_t arg_tier_floor(const char *w, uint16_t len, uint8_t atype) {
     if (atype == ARG_URL_IP && url_has_exec_ext(w, len)) return 3;
-    /* 临时可写目录：目录本身（/tmp、/var/tmp、/dev/shm）给 1 档，避免 ls /tmp 类误报；
-     * 目录下的具体落地路径给 2 档（中危落地路径，不给满档避免 benign 误报） */
+
     if (atype == ARG_PATH_TMP) return tmp_root_dir(w, len) ? 1 : 2;
     return 0;
 }
@@ -398,7 +364,7 @@ static bool looks_like_jwt(const char *w, uint16_t len) {
 bool is_locally_suppressed(const char *w, uint16_t len, const EvalState *st, uint8_t wobf) {
     if (st->has_escapement || st->global_obf != 0 || wobf != 0 || len < 16) return false;
     if (looks_like_jwt(w, len)) return true;
-    size_t ctrl = 0; /* 仅 ASCII 控制字符计为二进制；UTF-8 高位字节是正常文本 */
+    size_t ctrl = 0;
     for (uint16_t i = 0; i < len; i++) {
         unsigned char c = (unsigned char)w[i];
         if ((c < 0x20 && c != '\t' && c != '\n' && c != '\r') || c == 0x7f) ctrl++;
@@ -421,7 +387,6 @@ bool is_powershell_encoded_opt(const char *w, uint16_t len) {
     return len >= 4 && ci_contains(w, len, "-enc");
 }
 
-/* 解释器内联脚本是否在做“读 stdin + base64 解码”（python -c / perl -ne / node -e / ruby -e / php -r） */
 bool inline_b64_hint(const char *w, uint16_t len) {
     static const char *const DEC[] = {
         "b64decode", "decodebytes", "decode_base64", "decode64",
@@ -442,7 +407,6 @@ bool inline_b64_hint(const char *w, uint16_t len) {
     return false;
 }
 
-/* 代码执行原语名称表（单一来源；bare=裸函数名也识别，system/popen 过于常见仅识别点分形式） */
 const CmdiExecSinkName CMDI_EXEC_SINKS[CMDI_EXEC_SINK_COUNT] = {
     {"system", false},
     {"popen", false},
@@ -451,12 +415,10 @@ const CmdiExecSinkName CMDI_EXEC_SINKS[CMDI_EXEC_SINK_COUNT] = {
     {"proc_open", true}
 };
 
-/* 代码级命令执行原语的方法式调用（io.popen(args.cmd,'r')、os.system(...)、
- * child_process.exec(...)）：出现在任意词位都代表明确的执行意图，不依赖 shell 分隔符。 */
 bool is_code_exec_sink(const char *w, uint16_t len) {
     if (len < 8 || len > 48) return false;
     if (memchr(w, '.', len) || memchr(w, ':', len)) {
-        /* 点分/命名空间式：io.popen / os.system / child_process.exec / runtime.exec */
+
         static const char *const DOTTED[] = {
             "io.popen", "os.popen", "os.system", "os.execute",
             "child_process.exec", "child_process.execsync", "runtime.exec"
@@ -465,7 +427,7 @@ bool is_code_exec_sink(const char *w, uint16_t len) {
             if (cmdi_ci_suffix(w, len, DOTTED[s], true)) return true;
         return false;
     }
-    /* 裸函数名（PHP/自定义包装器）：名称表中 bare=true 的项（shell_exec / passthru / proc_open） */
+
     for (size_t s = 0; s < CMDI_EXEC_SINK_COUNT; s++)
         if (CMDI_EXEC_SINKS[s].bare && cmdi_ci_suffix(w, len, CMDI_EXEC_SINKS[s].name, true)) return true;
     return false;

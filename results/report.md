@@ -112,6 +112,6 @@ table_size=10488 bytes (10.24 KiB)
 ```
 
 - 延迟基准（300,000 次评估，语料混合长度）：
-  - fixed `cmdi`：`payloads=292 iters=300000 total=141.454 ms  avg=471.5 ns/eval  sink=20323297`（471.5 ns/eval）
-  - baseline   ：`payloads=290 iters=300000 total=28.640 ms  avg=95.5 ns/eval  sink=9802522`（95.5 ns/eval，已排除会死循环的超长 Token 样本）
+  - fixed `cmdi`：`payloads=292 iters=300000 total=139.463 ms  avg=464.9 ns/eval  sink=20323297`（464.9 ns/eval）
+  - baseline   ：`payloads=290 iters=300000 total=27.795 ms  avg=92.7 ns/eval  sink=9802522`（92.7 ns/eval，已排除会死循环的超长 Token 样本）
   - 说明：baseline 内置规则仅 7 条；fixed 为 437 条规则按名称二分查表（编译进引擎，只读常量段），无堆分配、无锁。

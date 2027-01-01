@@ -1,21 +1,3 @@
-/*
- * cmdi_rules_data.c — 规则即代码：437 条命令规则表与评分配置（直接编译进引擎）
- *
- * 本文件是引擎的“规则源”：新增/调整规则直接修改下方表项，重新编译即可生效；
- * 不再维护 YAML/二进制规则包，也没有运行期规则加载器。
- *
- * 规则字段：
- *   name      命令名（小写 ASCII，≤63 字符，全表唯一）
- *   base      基础分 0..100（无分隔符首命令按 1/4 折扣）
- *   category  函数类别 CAT_*（见 cmdi_internal.h；决定邻接链与命令能力）
- *   weight[]  参数档位（按 ARG_* 索引，0=无，1/2/3 档）：
- *               plain=ARG_PLAIN  path=ARG_PATH_SYS  opt=ARG_OPT_EXEC
- *               url=ARG_URL_IP   var=ARG_VAR_EXP     glob=ARG_GLOB
- *             档位加分：1=15 2=45 3=80（weight_lut），同一命令取最高档、不累加
- *
- * 计分：命令得分 = base + weight_lut[最高档位] + adj_matrix[前命令类别][本命令类别]
- * 表按 name 字典序升序排列，供 cmdi_rule_lookup() 二分查找；新增规则请保持有序。
- */
 #include "cmdi_internal.h"
 
 #define R(n, b, c) \
@@ -469,7 +451,6 @@ _Static_assert(sizeof(cmdi_rules_table) / sizeof(cmdi_rules_table[0]) == 437,
 const uint32_t cmdi_rules_count =
     (uint32_t)(sizeof(cmdi_rules_table) / sizeof(cmdi_rules_table[0]));
 
-/* ==================== 评分配置（规则即代码） ==================== */
 const CmdiConfig cmdi_cfg = {
     .feat_flags = CMDI_FEAT_ALL,
     .weight_lut = { 0, 15, 45, 80 },
@@ -496,8 +477,8 @@ const CmdiConfig cmdi_cfg = {
         [CAT_EXEC_DIRECT][CAT_EXEC_INTERP] = 30,
         [CAT_EXEC_DIRECT][CAT_DESTROY] = 30,
     },
-    .obf_unknown_cmd = 110,   /* 未知命令 + 强混淆证据 */
-    .redirect_base = 25,     /* 仅重定向敏感目标 */
-    .encoded_score = 150,     /* powershell -enc / -EncodedCommand */
-    .decode_max_depth = 2,  /* 编码载荷递归解码最大深度 */
+    .obf_unknown_cmd = 110,
+    .redirect_base = 25,
+    .encoded_score = 150,
+    .decode_max_depth = 2,
 };

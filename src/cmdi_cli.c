@@ -88,7 +88,8 @@ static void print_engine_stats(void) {
     cmdi_stats_t st;
     memset(&st, 0, sizeof st);
     cmdi_stats(&st);
-    printf("engine stats: evals=%llu levels[NONE=%llu LOW=%llu MEDIUM=%llu HIGH=%llu CRIT=%llu] obfuscated=%llu\n",
+    /* 统计输出走 stderr，保持 -f 批量 stdout 为纯 TSV 供机器消费 */
+    fprintf(stderr, "engine stats: evals=%llu levels[NONE=%llu LOW=%llu MEDIUM=%llu HIGH=%llu CRIT=%llu] obfuscated=%llu\n",
            (unsigned long long)st.evals,
            (unsigned long long)st.levels[0], (unsigned long long)st.levels[1],
            (unsigned long long)st.levels[2], (unsigned long long)st.levels[3],

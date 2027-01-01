@@ -1,5 +1,7 @@
 # build artifacts
 build/
+build-cmake*/
+build-cmake*/
 *.o
 *.a
 *.dylib

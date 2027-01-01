@@ -192,3 +192,15 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **覆盖率引导 fuzz**：新增 `fuzz/fuzz_eval.c`（libFuzzer 入口，单输入 ≤8 KB）与 `tools/make_fuzz_seeds.py`（478 条语料/自测种子）；`make fuzz FUZZ_SECONDS=N` 在 Linux/clang 上以 libFuzzer + ASan/UBSan 运行；CI 每次 push 跑 60 s，`.github/workflows/fuzz.yml` 每日 03:00 UTC 跑 900 s，崩溃产物自动上传 artifact。
 - **平台矩阵**：CI/Release 矩阵扩为 `ubuntu-latest + ubuntu-24.04-arm + macos-latest`（Release 附带 linux-x86_64 / linux-aarch64 / macos-arm64 三份 tar.gz）；Linux 共享库加 version script `src/libcmdi.ver`，新增 `make exports` 门禁（5 个 `cmdi_*` 符号）；Windows/MSVC 明确不支持。
 - **延迟门禁**：`tools/metrics_gate.py` 增加 `ns_per_eval <= 2000` 断言（CI runner 口径，约为本机实测 465 ns 的 4 倍带宽），防止热路径性能回退。
+
+## 20. V4.0.0 P2：CMake 与 Homebrew 分发（2027-01-01）
+
+- **CMake**：`CMakeLists.txt`（静态库 `cmdi` + 动态库 `cmdi_shared`（SOVERSION=主版本）+ CLI + demo + ctest 自测/demo 冒烟）与 `cmake/cmdiConfig.cmake.in`（安装导出 `cmdi::cmdi` / `cmdi::cmdi_shared`，SameMajorVersion 版本文件）；CI 增加 CMake 构建 + ctest 步骤。
+- **Homebrew**：`packaging/homebrew/cmdi.rb`（v4.0.0 源码构建 + selftest 判定用例），发布到自建 tap 仓库 `lnanyue/homebrew-cmdi` 后 `brew install cmdi`；仓库补充 MIT `LICENSE`。
+- **修复**：`demo/cmdi_demo.c` 的 `REPS` 枚举常量布尔上下文告警（`-Wint-in-bool-context`）。
+
+## 20. V4.0.0 P2：CMake 与 Homebrew 分发（2027-01-01）
+
+- **CMake**：`CMakeLists.txt`（静态库 `cmdi` + 动态库 `cmdi_shared`（SOVERSION=主版本）+ CLI + demo + ctest 自测/demo 冒烟）与 `cmake/cmdiConfig.cmake.in`（安装导出 `cmdi::cmdi` / `cmdi::cmdi_shared`，SameMajorVersion 版本文件）；CI 增加 CMake 构建 + ctest 步骤。
+- **Homebrew**：`packaging/homebrew/cmdi.rb`（v4.0.0 源码构建 + selftest 判定用例），发布到自建 tap 仓库 `lnanyue/homebrew-cmdi` 后 `brew install cmdi`；仓库补充 MIT `LICENSE`。
+- **修复**：`demo/cmdi_demo.c` 的 `REPS` 枚举常量布尔上下文告警（`-Wint-in-bool-context`）。

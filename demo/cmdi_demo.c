@@ -136,7 +136,7 @@ static int run_showcase(bool color) {
         printf("%s[%s]%s ", mark, ok ? "PASS" : "FAIL", zero);
         report_one(&r, dc->input, color);
     }
-    double avg = (total && REPS) ? (double)eval_ns / (double)(total * REPS) : 0.0;
+    double avg = total ? (double)eval_ns / (double)((size_t)total * (size_t)REPS) : 0.0;
     printf("\n%zu/%zu cases passed | avg %.0f ns/eval\n", pass, total, avg);
     return pass == total ? 0 : 1;
 }

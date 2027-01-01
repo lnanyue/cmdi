@@ -41,6 +41,10 @@ cmdi/
 ├── include/cmdi.h           # 引擎公共 API
 ├── src/                     # 引擎库源码（parser/engine/classify/decode/rules）+ CLI
 ├── demo/cmdi_demo.c         # 演示程序（make demo）
+├── fuzz/fuzz_eval.c         # libFuzzer 入口（make fuzz）
+├── packaging/homebrew/      # Homebrew formula（自建 tap 用）
+├── fuzz/fuzz_eval.c         # libFuzzer 入口（make fuzz）
+├── packaging/homebrew/      # Homebrew formula（自建 tap 用）
 ├── examples/quickstart.c    # 最小集成示例（make example）
 ├── tests/selftest.tsv       # 自测用例（运行期读取）
 ├── tools/                   # make_corpus.py、eval.py、extract_baseline.py
@@ -48,7 +52,9 @@ cmdi/
 ├── corpus/                  # 标注语料（corpus.tsv / syntax_adv.tsv / benign_hard.tsv）
 ├── results/                 # make eval 产物（metrics.json / report.md；不入库，CI 门禁消费）
 ├── AUDIT.md ASSESSMENT.md ROADMAP.md
-└── Makefile
+├── CMakeLists.txt cmake/    # CMake 构建（find_package(cmdi) / FetchContent）
+├── packaging/homebrew/      # Homebrew formula
+├── LICENSE Makefile
 ```
 
 ## 3. 快速开始
@@ -157,6 +163,84 @@ cc -std=c11 $(pkg-config --cflags cmdi) examples/quickstart.c \
 - **输入约定**：由调用方完成一次归一化解码（URL/表单 `%XX`、`+`→空格 → UTF-8），显式传 `len`，不依赖 `\0` 结尾；建议对超长参数（>8 KB）做上层限制或采样；API 文档示例类字段可按参数名/Content-Type 放行。
 - **共享库导出**：仅 `cmdi_version / cmdi_api_version / cmdi_level_name / cmdi_eval / cmdi_info` 5 个符号（`-fvisibility=hidden` + Linux version script `src/libcmdi.ver` 双重锁定，`make exports` 可验）。
 - **平台支持**：CI 覆盖 Linux x86_64/aarch64 与 macOS arm64；Windows/MSVC 不支持（依赖 POSIX `isatty`/`clock_gettime`）。
+
+### 6.1 CMake
+
+```bash
+cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cmake
+ctest --test-dir build-cmake
+cmake --install build-cmake --prefix /usr/local   # 头文件/静态+动态库/CLI/CMake 包
+```
+
+集成方（`find_package`）：
+
+```cmake
+find_package(cmdi 4.0 REQUIRED)
+target_link_libraries(app PRIVATE cmdi::cmdi)          # 或 cmdi::cmdi_shared
+```
+
+或 `FetchContent`：
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(cmdi
+    URL https://github.com/lnanyue/cmdi/archive/refs/tags/v4.0.0.tar.gz)
+FetchContent_MakeAvailable(cmdi)
+target_link_libraries(app PRIVATE cmdi)
+```
+
+### 6.2 Homebrew（自建 tap）
+
+formula 模板在 `packaging/homebrew/cmdi.rb`（源码构建 + 自测）。使用前需建一个 tap 仓库
+（如 `lnanyue/homebrew-cmdi`，把 formula 放到 `Formula/cmdi.rb`），然后：
+
+```bash
+brew tap lnanyue/cmdi https://github.com/lnanyue/homebrew-cmdi
+brew install cmdi
+cmdi --version
+```
+
+发新版本时更新 formula 的 `url`（tag）与 `sha256`（`curl -sL <tag>.tar.gz | shasum -a 256`）。
+
+### 6.1 CMake
+
+```bash
+cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+cmake --build build-cmake
+ctest --test-dir build-cmake
+cmake --install build-cmake --prefix /usr/local   # 头文件/静态+动态库/CLI/CMake 包
+```
+
+集成方（`find_package`）：
+
+```cmake
+find_package(cmdi 4.0 REQUIRED)
+target_link_libraries(app PRIVATE cmdi::cmdi)          # 或 cmdi::cmdi_shared
+```
+
+或 `FetchContent`：
+
+```cmake
+include(FetchContent)
+FetchContent_Declare(cmdi
+    URL https://github.com/lnanyue/cmdi/archive/refs/tags/v4.0.0.tar.gz)
+FetchContent_MakeAvailable(cmdi)
+target_link_libraries(app PRIVATE cmdi)
+```
+
+### 6.2 Homebrew（自建 tap）
+
+formula 模板在 `packaging/homebrew/cmdi.rb`（源码构建 + 自测）。使用前需建一个 tap 仓库
+（如 `lnanyue/homebrew-cmdi`，把 formula 放到 `Formula/cmdi.rb`），然后：
+
+```bash
+brew tap lnanyue/cmdi https://github.com/lnanyue/homebrew-cmdi
+brew install cmdi
+cmdi --version
+```
+
+发新版本时更新 formula 的 `url`（tag）与 `sha256`（`curl -sL <tag>.tar.gz | shasum -a 256`）。
 
 ## 7. 规则即代码（修改规则）
 

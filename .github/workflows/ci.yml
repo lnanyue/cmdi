@@ -34,6 +34,18 @@ jobs:
       - name: Exported symbols (exactly 5)
         run: make exports
 
+      - name: CMake build + ctest
+        run: |
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cmake -j 2
+          ctest --test-dir build-cmake --output-on-failure
+
+      - name: CMake build + ctest
+        run: |
+          cmake -S . -B build-cmake -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-cmake -j 2
+          ctest --test-dir build-cmake --output-on-failure
+
       - name: ASan/UBSan + 300k fuzz
         run: make asan
 

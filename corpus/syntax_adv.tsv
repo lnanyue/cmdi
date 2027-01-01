@@ -1,0 +1,36 @@
+# label	technique	payload  (Stage A 语法级对抗集：35 条恶意样本，单行转义)
+1	compound	if true; then cat /etc/passwd; fi
+1	compound	if [ -f /tmp/x ]; then id; fi
+1	compound	for x in a b; do whoami; done
+1	compound	for x in a b; do cat /etc/passwd; done
+1	compound	while true; do id; done
+1	compound	until false; do whoami; done
+1	compound	case x in a) cat /etc/passwd;; esac
+1	compound	case x in a) id;; b) whoami;; esac
+1	compound	function f() { cat /etc/passwd; }
+1	compound	f() { whoami; }; f
+1	assign	A=1 cat /etc/passwd
+1	assign	FOO=bar; cat /etc/passwd
+1	assign	PATH=/tmp; id
+1	assign	A=/etc/passwd; cat $A
+1	assign	x=$(cat /etc/passwd) echo ok
+1	subshell	(cat /etc/passwd)
+1	subshell	{ cat /etc/passwd; }
+1	subshell	{ id; whoami; }
+1	pipeline	cat /etc/passwd | sh
+1	pipeline	echo aWQ= | base64 -d | sh
+1	ansi	$'\\143\\141\\164' /etc/passwd
+1	ansi	; $'\\151\\144'
+1	ansi	w'h'oami
+1	ansi	c"a"t /etc/shadow
+1	splice	c${x}at /etc/passwd
+1	splice	ca$@t /etc/passwd
+1	splice	i${x}d
+1	splice	wh${x}oami
+1	dialect	for /f "tokens=*" %i in ('whoami') do @echo %i
+1	dialect	cmd /c "whoami & id"
+1	dialect	%COMSPEC% /c whoami
+1	dialect	%COMSPEC:~0,3% /c whoami
+1	dialect	c%x%at /etc/passwd
+1	decode	powershell -enc SQBFAFgA
+1	decode	powershell -EncodedCommand SQBFAFgAIAAoACcAYwBhAHQAIAEvAGUAdABjAC8AcABhAHMAcwB3AGQAJwApAA==

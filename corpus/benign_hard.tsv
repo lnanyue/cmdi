@@ -1,0 +1,91 @@
+# label	technique	payload  (困难正常样本：代码/文档/日志/URL/自然语言等，全部 label=0，用于误报回归)
+0	code_js	console.log('id');
+0	code_js	const id = 123;
+0	code_js	let items = list.map(x => x.id);
+0	code_js	if (user.id === null) { return; }
+0	code_js	function getId() { return this.id; }
+0	code_js	export default function App() { return null; }
+0	code_js	const res = await fetch('https://api.example.com/users');
+0	code_js	document.getElementById('root');
+0	code_js	array.forEach((item) => console.log(item));
+0	code_js	switch (type) { case 'a': break; default: break; }
+0	code_js	throw new Error('not found');
+0	code_js	return items.filter(i => i.active);
+0	code_js	import { useState } from 'react';
+0	code_js	const cmd = process.argv[2];
+0	code_js	window.location.href = '/home';
+0	code_py	def main(): print('hello')
+0	code_py	for i in range(10): print(i)
+0	code_py	if __name__ == '__main__': main()
+0	code_py	with open('data.csv') as f: rows = f.readlines()
+0	code_py	result = [x for x in items if x > 0]
+0	code_py	import os; os.getcwd()
+0	code_py	raise ValueError('bad input')
+0	code_py	assert x is not None
+0	code_py	class User: pass
+0	code_py	try: do_work()\nexcept Exception as e: log(e)
+0	code_jvm_go	System.out.println("id: " + userId);
+0	code_jvm_go	public static void main(String[] args) {}
+0	code_jvm_go	if (x != null && x.isValid()) { return x; }
+0	code_jvm_go	for (int i = 0; i < n; i++) { sum += i; }
+0	code_jvm_go	printf("%s\\n", name);
+0	code_jvm_go	func main() { fmt.Println("hello") }
+0	code_jvm_go	if err != nil { return err }
+0	code_jvm_go	ctx, cancel := context.WithTimeout(ctx, time.Second)
+0	sql	SELECT * FROM users WHERE name = 'alice';
+0	sql	UPDATE orders SET status = 'paid' WHERE id = 123;
+0	sql	DELETE FROM sessions WHERE expires_at < NOW();
+0	sql	INSERT INTO logs (level, msg) VALUES ('INFO', 'started');
+0	sql	SELECT count(*) FROM events GROUP BY type;
+0	json_yaml_env	{"id": 1, "name": "alice", "role": "admin"}
+0	json_yaml_env	{"command": "status", "timeout": 30}
+0	json_yaml_env	name: alice\nage: 30\ncity: Beijing
+0	json_yaml_env	server:\n  port: 8080\n  host: 0.0.0.0
+0	json_yaml_env	key=value; other=thing; third=123
+0	json_yaml_env	PATH=/usr/local/bin:/usr/bin:/bin
+0	json_yaml_env	LOG_LEVEL=info
+0	url_email	https://example.com/users?id=1&sort=asc&page=2
+0	url_email	https://docs.example.com/guide/install.sh
+0	url_email	https://example.com/search?q=cat%20pictures&lang=zh
+0	url_email	http://localhost:3000/api/v1/health
+0	url_email	Contact alice@example.com or bob@example.org
+0	url_email	Please visit https://example.com/a; check the details
+0	url_email	user=alice&token=abc123&redirect=/dashboard
+0	prose	Please find the attached file and let me know.
+0	prose	The cat sat on the mat; the dog slept.
+0	prose	If you have any questions, please contact us.
+0	prose	Click here to reset your password.
+0	prose	For more information, see the documentation.
+0	prose	Terms & conditions apply; please read carefully.
+0	prose	Our id is unique and cannot be changed.
+0	prose	Time is money; knowledge is power.
+0	prose	He said: "let's go"; she agreed.
+0	prose	The system will restart automatically after the update.
+0	prose	Please set the language to English.
+0	log_ua_http	2026-12-20 10:15:23 INFO [main] GET /api/items 200 12ms
+0	log_ua_http	2026-12-20T10:15:23Z ERROR request failed: timeout
+0	log_ua_http	Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36
+0	log_ua_http	session_id=abc; theme=dark; lang=en
+0	log_ua_http	Content-Type: application/json; charset=utf-8
+0	log_ua_http	User-Agent: curl/8.4.0
+0	html	<div class="item">Hello &amp; welcome</div>
+0	html	<p>Use the cat command to view files.</p>
+0	html	<a href="https://example.com/download?id=5">Download</a>
+0	zh	这是一段中文文本，包含标点；以及英文单词 cat 和 id。
+0	zh	用户登录成功，ID 为 12345。
+0	zh	请在设置中修改密码；如需帮助请联系管理员。
+0	zh	该命令（cat）用于查看文件内容。
+0	shell_doc	chmod 644 file.txt
+0	shell_doc	mkdir -p build && cd build
+0	shell_doc	git add . && git commit -m "init"
+0	shell_doc	npm run build && npm test
+0	shell_doc	pip install -r requirements.txt
+0	shell_doc	docker compose up -d
+0	shell_doc	make clean && make all
+0	shell_doc	tar -czf backup.tar.gz ./data
+0	shell_doc	echo "Hello, $USER"
+0	shell_doc	ls -la /var/log
+0	shell_doc	grep -rn "TODO" src/
+0	encoded	SGVsbG8gV29ybGQ=
+0	encoded	eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc
+0	encoded	YWxpY2VAYmV4YW1wbGUuY29t

@@ -1,0 +1,15 @@
+# build artifacts
+build/
+*.o
+*.a
+*.dylib
+*.so
+*.so.*
+
+# editor / OS / tooling artifacts
+.DS_Store
+*.plist
+*.log
+
+# third-party benchmark raw outputs (BlazeHTTP samples are GPL-3.0, eval-only)
+benchmark/results/

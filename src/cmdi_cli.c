@@ -142,6 +142,27 @@ static int split_tsv6(char *line, char *f[6]) {
     return n == 6 ? 6 : -1;
 }
 
+/* 剥离行尾 CR/LF（原地），返回剩余长度 */
+static size_t strip_eol(char *line) {
+    size_t l = strlen(line);
+    while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
+    return l;
+}
+
+/* 三段 TSV 行切分：label \t tech \t raw；不足三段返回 false */
+static bool split_tsv3(char *line, char *f[3]) {
+    char *t1 = strchr(line, '\t');
+    if (!t1) return false;
+    char *t2 = strchr(t1 + 1, '\t');
+    if (!t2) return false;
+    *t1 = '\0';
+    *t2 = '\0';
+    f[0] = line;
+    f[1] = t1 + 1;
+    f[2] = t2 + 1;
+    return true;
+}
+
 static int parse_uint_field(const char *s, int *out) {
     if (!s || !*s) return 0;
     char *end = NULL;
@@ -167,6 +188,70 @@ static void expect_blob_status(const unsigned char *buf, size_t len, cmdi_status
 
 #define SELFTEST_LINE 65536
 #define SELFTEST_PAYLOAD 32768
+
+static void selftest_eval_case(const cmdi_ruleset_t *rs, char *const f[6], char *payload,
+                               int *fails, int *n_eval) {
+    int mn = 0, mx = 0;
+    if (!parse_uint_field(f[3], &mn) || !parse_uint_field(f[4], &mx) || mn > mx) {
+        printf("FAIL  eval[%s]: bad score range\n", f[1]);
+        (*fails)++;
+        return;
+    }
+    int plen = decode_escapes(f[2], payload, SELFTEST_PAYLOAD);
+    if (plen < 0) plen = 0;
+    cmdi_result_t r;
+    cmdi_eval(rs, payload, (size_t)plen, &r);
+    int ok = (r.score >= (uint16_t)mn && r.score <= (uint16_t)mx);
+    printf("%s  eval[%s]: score=%-3u %-8s (want %d..%d) | %s\n",
+           ok ? "PASS" : "FAIL", f[1], r.score, cmdi_level_name(r.level), mn, mx, payload);
+    if (!ok) (*fails)++;
+    (*n_eval)++;
+}
+
+static void selftest_blob_case(const unsigned char *blob, size_t blob_len, unsigned char *mut,
+                               char *const f[6], int *fails, int *n_blob) {
+    cmdi_status_t want;
+    if (!status_from_name(f[2], &want)) {
+        printf("FAIL  blob[%s]: unknown expected status %s\n", f[1], f[2]);
+        (*fails)++;
+        return;
+    }
+    size_t mlen = apply_blob_mutation(f[1], blob, blob_len, mut);
+    if (mlen == 0) {
+        printf("FAIL  blob[%s]: unknown mutation\n", f[1]);
+        (*fails)++;
+        return;
+    }
+    expect_blob_status(mut, mlen, want, f[1], fails);
+    (*n_blob)++;
+}
+
+/* 单行自测用例分派：eval / blob */
+static void selftest_line(const cmdi_ruleset_t *rs, const unsigned char *blob, size_t blob_len,
+                          unsigned char *mut, char *payload, char *line, int lineno,
+                          int *fails, int *n_eval, int *n_blob) {
+    if (lineno == 1) { /* 容忍带 BOM 的 UTF-8 TSV */
+        const unsigned char *u = (const unsigned char *)line;
+        if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF)
+            memmove(line, line + 3, strlen(line + 3) + 1);
+    }
+    strip_eol(line);
+    if (line[0] == '#' || line[0] == '\0') return;
+    char *f[6];
+    if (split_tsv6(line, f) != 6) {
+        printf("FAIL  line %d: expected 6 tab-separated fields\n", lineno);
+        (*fails)++;
+        return;
+    }
+    if (strcmp(f[0], "eval") == 0) {
+        selftest_eval_case(rs, f, payload, fails, n_eval);
+    } else if (strcmp(f[0], "blob") == 0) {
+        selftest_blob_case(blob, blob_len, mut, f, fails, n_blob);
+    } else {
+        printf("FAIL  line %d: unknown kind %s\n", lineno, f[0]);
+        (*fails)++;
+    }
+}
 
 static int run_selftest(const char *blob_path) {
     int fails = 0, n_eval = 0, n_blob = 0;
@@ -209,55 +294,7 @@ static int run_selftest(const char *blob_path) {
     int lineno = 0;
     while (fgets(line, SELFTEST_LINE, sf)) {
         lineno++;
-        if (lineno == 1) { /* 容忍带 BOM 的 UTF-8 TSV */
-            const unsigned char *u = (const unsigned char *)line;
-            if (u[0] == 0xEF && u[1] == 0xBB && u[2] == 0xBF)
-                memmove(line, line + 3, strlen(line + 3) + 1);
-        }
-        size_t l = strlen(line);
-        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = '\0';
-        if (line[0] == '#' || line[0] == '\0') continue;
-        char *f[6];
-        if (split_tsv6(line, f) != 6) {
-            printf("FAIL  line %d: expected 6 tab-separated fields\n", lineno);
-            fails++;
-            continue;
-        }
-        if (strcmp(f[0], "eval") == 0) {
-            int mn = 0, mx = 0;
-            if (!parse_uint_field(f[3], &mn) || !parse_uint_field(f[4], &mx) || mn > mx) {
-                printf("FAIL  eval[%s]: bad score range\n", f[1]);
-                fails++;
-                continue;
-            }
-            int plen = decode_escapes(f[2], payload, SELFTEST_PAYLOAD);
-            if (plen < 0) plen = 0;
-            cmdi_result_t r;
-            cmdi_eval(rs, payload, (size_t)plen, &r);
-            int ok = (r.score >= (uint16_t)mn && r.score <= (uint16_t)mx);
-            printf("%s  eval[%s]: score=%-3u %-8s (want %d..%d) | %s\n",
-                   ok ? "PASS" : "FAIL", f[1], r.score, cmdi_level_name(r.level), mn, mx, payload);
-            if (!ok) fails++;
-            n_eval++;
-        } else if (strcmp(f[0], "blob") == 0) {
-            cmdi_status_t want;
-            if (!status_from_name(f[2], &want)) {
-                printf("FAIL  blob[%s]: unknown expected status %s\n", f[1], f[2]);
-                fails++;
-                continue;
-            }
-            size_t mlen = apply_blob_mutation(f[1], blob, blob_len, mut);
-            if (mlen == 0) {
-                printf("FAIL  blob[%s]: unknown mutation\n", f[1]);
-                fails++;
-                continue;
-            }
-            expect_blob_status(mut, mlen, want, f[1], &fails);
-            n_blob++;
-        } else {
-            printf("FAIL  line %d: unknown kind %s\n", lineno, f[0]);
-            fails++;
-        }
+        selftest_line(rs, blob, blob_len, mut, payload, line, lineno, &fails, &n_eval, &n_blob);
     }
     fclose(sf);
     if (n_eval == 0) { printf("FAIL  no eval cases in %s\n", spec_path); fails++; }
@@ -311,13 +348,11 @@ static int run_tsv(const char *blob_path, const char *path, int verbose) {
     char *payload = (char *)malloc(32768);
     if (!line || !payload) { free(line); free(payload); fclose(fp); cmdi_ruleset_free(rs); return 1; }
     while (fgets(line, 65536, fp)) {
-        size_t l = strlen(line);
-        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        strip_eol(line);
         if (line[0] == '#' || line[0] == 0) continue;
-        char *t1 = strchr(line, '\t'); if (!t1) continue;
-        char *t2 = strchr(t1 + 1, '\t'); if (!t2) continue;
-        *t1 = 0; *t2 = 0;
-        const char *label = line, *tech = t1 + 1, *raw = t2 + 1;
+        char *f[3];
+        if (!split_tsv3(line, f)) continue;
+        const char *label = f[0], *tech = f[1], *raw = f[2];
         int n = decode_escapes(raw, payload, 32768);
         cmdi_result_t r;
         cmdi_eval(rs, payload, (size_t)n, &r);
@@ -341,18 +376,17 @@ static int run_bench(const char *blob_path, const char *path, long iters) {
     char **bufs = NULL; int *lens = NULL; size_t cnt = 0, cap = 0;
     char *line = (char *)malloc(65536);
     while (fgets(line, 65536, fp)) {
-        size_t l = strlen(line);
-        while (l && (line[l - 1] == '\n' || line[l - 1] == '\r')) line[--l] = 0;
+        strip_eol(line);
         if (line[0] == '#' || line[0] == 0) continue;
-        char *t1 = strchr(line, '\t'); if (!t1) continue;
-        char *t2 = strchr(t1 + 1, '\t'); if (!t2) continue;
+        char *f[3];
+        if (!split_tsv3(line, f)) continue;
         if (cnt == cap) {
             cap = cap ? cap * 2 : 256;
             bufs = (char **)realloc(bufs, cap * sizeof *bufs);
             lens = (int *)realloc(lens, cap * sizeof *lens);
         }
         bufs[cnt] = (char *)malloc(32768);
-        lens[cnt] = decode_escapes(t2 + 1, bufs[cnt], 32768);
+        lens[cnt] = decode_escapes(f[2], bufs[cnt], 32768);
         cnt++;
     }
     free(line); fclose(fp);
@@ -511,6 +545,32 @@ static void usage(const char *argv0) {
             argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, DEFAULT_BLOB);
 }
 
+/* 无参数模式（--selftest / --info / --version）；未匹配返回 -1 */
+static int dispatch_simple(const char *blob_path, const char *mode) {
+    if (strcmp(mode, "--selftest") == 0) return run_selftest(blob_path);
+    if (strcmp(mode, "--info") == 0) return run_info(blob_path);
+    if (strcmp(mode, "--version") == 0) {
+        printf("cmdi %s (api %u)\n", cmdi_version(), cmdi_api_version());
+        return 0;
+    }
+    return -1;
+}
+
+/* 带参数模式（-e / -f / -b / --http / --fuzz / --fuzz-http）；未匹配或参数不足返回 -1 */
+static int dispatch_arg(const char *blob_path, int argc, char **argv, int i) {
+    if (i + 1 >= argc) return -1;
+    const char *mode = argv[i];
+    if (strcmp(mode, "-e") == 0) return run_single(blob_path, argv[i + 1]);
+    if (strcmp(mode, "-f") == 0)
+        return run_tsv(blob_path, argv[i + 1], i + 2 < argc && strcmp(argv[i + 2], "-v") == 0);
+    if (strcmp(mode, "-b") == 0 && i + 2 < argc)
+        return run_bench(blob_path, argv[i + 1], atol(argv[i + 2]));
+    if (strcmp(mode, "--http") == 0) return run_http(blob_path, argv[i + 1]);
+    if (strcmp(mode, "--fuzz") == 0) return run_fuzz(blob_path, atol(argv[i + 1]));
+    if (strcmp(mode, "--fuzz-http") == 0) return run_fuzz_http(blob_path, atol(argv[i + 1]));
+    return -1;
+}
+
 int main(int argc, char **argv) {
     const char *blob_path = default_blob_path();
     int i = 1;
@@ -519,21 +579,9 @@ int main(int argc, char **argv) {
         i += 2;
     }
     if (i >= argc) return run_selftest(blob_path);
-
-    if (strcmp(argv[i], "--selftest") == 0) return run_selftest(blob_path);
-    if (strcmp(argv[i], "--info") == 0) return run_info(blob_path);
-    if (strcmp(argv[i], "--version") == 0) { printf("cmdi %s (api %u)\n", cmdi_version(), cmdi_api_version()); return 0; }
-    if (strcmp(argv[i], "-e") == 0 && i + 1 < argc) return run_single(blob_path, argv[i + 1]);
-    if (strcmp(argv[i], "-f") == 0 && i + 1 < argc)
-        return run_tsv(blob_path, argv[i + 1], i + 2 < argc && strcmp(argv[i + 2], "-v") == 0);
-    if (strcmp(argv[i], "-b") == 0 && i + 2 < argc)
-        return run_bench(blob_path, argv[i + 1], atol(argv[i + 2]));
-    if (strcmp(argv[i], "--http") == 0 && i + 1 < argc) return run_http(blob_path, argv[i + 1]);
-    if (strcmp(argv[i], "--fuzz") == 0 && i + 1 < argc)
-        return run_fuzz(blob_path, atol(argv[i + 1]));
-    if (strcmp(argv[i], "--fuzz-http") == 0 && i + 1 < argc)
-        return run_fuzz_http(blob_path, atol(argv[i + 1]));
-
+    int rc = dispatch_simple(blob_path, argv[i]);
+    if (rc < 0) rc = dispatch_arg(blob_path, argc, argv, i);
+    if (rc >= 0) return rc;
     usage(argv[0]);
     return 2;
 }

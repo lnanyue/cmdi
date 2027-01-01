@@ -39,11 +39,10 @@ static uint32_t blob_crc32(const uint8_t *blob, size_t len) {
 
 static int is_pow2(uint32_t v) { return v != 0 && (v & (v - 1)) == 0; }
 
-/* 校验已经拷贝到 rs->blob 的规则包，按“结构 → 布局 → 校验和 → 内容”顺序，避免错误归因 */
-static cmdi_status_t validate_ruleset(const cmdi_ruleset_t *rs) {
+/* 结构校验：长度、魔数、版本、标志、参数范围、总大小 */
+static cmdi_status_t validate_header(const cmdi_ruleset_t *rs) {
     const CmdiHeader *h = cmdi_hdr(rs);
     const uint32_t len = rs->size;
-
     if (len < sizeof(CmdiHeader) || len > CMDI_MAX_BLOB_SIZE) return CMDI_ERR_SIZE;
     if (h->magic != CMDI_RULESET_MAGIC) return CMDI_ERR_MAGIC;
     if (h->format_version != CMDI_RULESET_FORMAT_VERSION) return CMDI_ERR_VERSION;
@@ -52,8 +51,13 @@ static cmdi_status_t validate_ruleset(const cmdi_ruleset_t *rs) {
     if (CMDI_PARAM_OBF_CMD(h) > 200u || CMDI_PARAM_REDIR_BASE(h) > 200u ||
         CMDI_PARAM_ENCODED(h) > 250u || CMDI_PARAM_DECODE_DEPTH(h) > 4u) return CMDI_ERR_LAYOUT;
     if (h->total_size != len) return CMDI_ERR_SIZE;
+    return CMDI_OK;
+}
 
-    /* 布局：槽数 2^n、槽表与字符串池必须完整落在 blob 内且互不重叠 */
+/* 布局校验：槽数 2^n、槽表与字符串池必须完整落在 blob 内且互不重叠 */
+static cmdi_status_t validate_layout(const cmdi_ruleset_t *rs) {
+    const CmdiHeader *h = cmdi_hdr(rs);
+    const uint32_t len = rs->size;
     if (!is_pow2(h->hash_mask + 1u) || h->hash_mask == 0u) return CMDI_ERR_LAYOUT;
     if (h->rule_count == 0u || h->rule_count > h->hash_mask + 1u) return CMDI_ERR_LAYOUT;
     if (h->hash_off < sizeof(CmdiHeader) || (h->hash_off & 7u) != 0u) return CMDI_ERR_LAYOUT;
@@ -62,11 +66,18 @@ static cmdi_status_t validate_ruleset(const cmdi_ruleset_t *rs) {
     if (slot_end > len) return CMDI_ERR_LAYOUT;
     if (h->str_off < slot_end || h->str_size == 0u) return CMDI_ERR_LAYOUT;
     if ((uint64_t)h->str_off + h->str_size > len) return CMDI_ERR_LAYOUT;
+    return CMDI_OK;
+}
 
-    /* 一致性校验：CRC32 */
-    if (blob_crc32(rs->blob, len) != h->checksum) return CMDI_ERR_CHECKSUM;
+/* 规则名允许字符：可打印 ASCII 且非大写 */
+static bool slot_name_char_ok(unsigned char c) {
+    if (c < 0x21u || c > 0x7Eu) return false;
+    return c < 'A' || c > 'Z';
+}
 
-    /* 内容校验：非空槽计数、逐槽名称/偏移/哈希/字符集/类别 */
+/* 内容校验：非空槽计数、逐槽名称/偏移/哈希/字符集/类别 */
+static cmdi_status_t validate_slots(const cmdi_ruleset_t *rs) {
+    const CmdiHeader *h = cmdi_hdr(rs);
     const CmdiSlot *slots = cmdi_slots(rs);
     const char *pool = cmdi_pool(rs);
     uint32_t used = 0;
@@ -78,14 +89,22 @@ static cmdi_status_t validate_ruleset(const cmdi_ruleset_t *rs) {
         if ((uint64_t)s->str_off + s->str_len > h->str_size) return CMDI_ERR_CONTENT;
         if (s->category >= CMDI_NUM_CATEGORIES) return CMDI_ERR_CONTENT;
         const char *name = pool + s->str_off;
-        for (uint32_t k = 0; k < s->str_len; k++) {
-            unsigned char c = (unsigned char)name[k];
-            if (c < 0x21u || c > 0x7Eu || (c >= 'A' && c <= 'Z')) return CMDI_ERR_CONTENT;
-        }
+        for (uint32_t k = 0; k < s->str_len; k++)
+            if (!slot_name_char_ok((unsigned char)name[k])) return CMDI_ERR_CONTENT;
         if (fnv1a32(name, s->str_len) != s->hash) return CMDI_ERR_CONTENT;
     }
     if (used != h->rule_count) return CMDI_ERR_CONTENT;
     return CMDI_OK;
+}
+
+/* 校验已经拷贝到 rs->blob 的规则包，按“结构 → 布局 → 校验和 → 内容”顺序，避免错误归因 */
+static cmdi_status_t validate_ruleset(const cmdi_ruleset_t *rs) {
+    cmdi_status_t st = validate_header(rs);
+    if (st != CMDI_OK) return st;
+    st = validate_layout(rs);
+    if (st != CMDI_OK) return st;
+    if (blob_crc32(rs->blob, rs->size) != cmdi_hdr(rs)->checksum) return CMDI_ERR_CHECKSUM;
+    return validate_slots(rs);
 }
 
 /* ==================== 公共：加载 / 释放 / 信息 ==================== */

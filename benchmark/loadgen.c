@@ -63,6 +63,39 @@ static int send_all(int fd, const char *p, size_t n) {
     }
     return 0;
 }
+/* 查找响应头结束（CRLFCRLF），返回报文体偏移 */
+static int resp_head_end(const char *buf, size_t used, size_t *body_off) {
+    for (size_t i = 0; i + 3 < used; i++) {
+        if (buf[i] == '\r' && buf[i + 1] == '\n' &&
+            buf[i + 2] == '\r' && buf[i + 3] == '\n') {
+            *body_off = i + 4;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* 解析状态行状态码；非法返回 -1 */
+static int resp_status(const char *buf) {
+    if (strncmp(buf, "HTTP/1.", 7) != 0) return -1;
+    const char *sp = strchr(buf, ' ');
+    if (!sp) return -1;
+    return atoi(sp + 1);
+}
+
+/* 查找 Content-Length 头；存在返回 1 并回填长度 */
+static int resp_content_length(const char *buf, size_t used, size_t *clen) {
+    for (size_t i = 0; i < used; i++) {
+        if ((i == 0 || buf[i - 1] == '\n') &&
+            (buf[i] == 'C' || buf[i] == 'c') &&
+            strncasecmp(buf + i, "content-length:", 15) == 0) {
+            *clen = (size_t)strtoul(buf + i + 15, NULL, 10);
+            return 1;
+        }
+    }
+    return 0;
+}
+
 /* 读取一个完整 HTTP 响应（按 Content-Length 或直到连接关闭），返回状态码 */
 static int read_response(int fd) {
     char buf[4096];
@@ -74,33 +107,15 @@ static int read_response(int fd) {
         ssize_t r = recv(fd, buf + used, sizeof(buf) - used, 0);
         if (r <= 0) return -1;
         used += (size_t)r;
-        char *hend = NULL;
-        for (size_t i = 0; i + 3 < used; i++) {
-            if (buf[i] == '\r' && buf[i + 1] == '\n' && buf[i + 2] == '\r' && buf[i + 3] == '\n') {
-                hend = buf + i + 4;
-                break;
-            }
-        }
-        if (!hend) continue;
+        size_t body_off = 0;
+        if (!resp_head_end(buf, used, &body_off)) continue;
         if (status < 0) {
-            if (strncmp(buf, "HTTP/1.", 7) != 0) return -1;
-            const char *sp = strchr(buf, ' ');
-            if (!sp) return -1;
-            status = atoi(sp + 1);
-            for (size_t i = 0; i < used; i++) {
-                if ((i == 0 || buf[i - 1] == '\n') &&
-                    (buf[i] == 'C' || buf[i] == 'c') &&
-                    strncasecmp(buf + i, "content-length:", 15) == 0) {
-                    clen = (size_t)strtoul(buf + i + 15, NULL, 10);
-                    have_len = 1;
-                    break;
-                }
-            }
+            status = resp_status(buf);
+            if (status < 0) return -1;
+            have_len = resp_content_length(buf, used, &clen);
         }
-        size_t hlen = (size_t)(hend - buf);
-        if (have_len && used >= hlen + clen) return status;
         if (!have_len) return status; /* 无长度：近似读完头部即可 */
-        /* 已读满头部但正文未齐：继续循环（缓冲区仅用于压测，正文极小） */
+        if (used >= body_off + clen) return status;
         if (used == sizeof buf) return status;
     }
 }
@@ -134,47 +149,76 @@ static int cmp_u64(const void *x, const void *y) {
     uint64_t a = *(const uint64_t *)x, b = *(const uint64_t *)y;
     return a < b ? -1 : a > b ? 1 : 0;
 }
-int main(int argc, char **argv) {
-    const char *addr = "127.0.0.1:18080";
-    const char *path = "/?x=1";
-    int conc = 8;
-    uint64_t total = 20000;
+typedef struct {
+    const char *addr;
+    const char *path;
+    int         conc;
+    uint64_t    total;
+} LgOpts;
+
+typedef struct {
+    uint64_t ok200, ok403, other, err;
+} LgTotals;
+
+static int lg_parse_args(int argc, char **argv, LgOpts *o) {
+    o->addr = "127.0.0.1:18080";
+    o->path = "/?x=1";
+    o->conc = 8;
+    o->total = 20000;
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "-a") == 0 && i + 1 < argc) addr = argv[++i];
-        else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) path = argv[++i];
-        else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) conc = atoi(argv[++i]);
-        else if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) total = strtoull(argv[++i], NULL, 10);
-        else { fprintf(stderr, "usage: %s [-a host:port] [-c conc] [-n total] [-p path]\n", argv[0]); return 2; }
+        if (strcmp(argv[i], "-a") == 0 && i + 1 < argc) o->addr = argv[++i];
+        else if (strcmp(argv[i], "-p") == 0 && i + 1 < argc) o->path = argv[++i];
+        else if (strcmp(argv[i], "-c") == 0 && i + 1 < argc) o->conc = atoi(argv[++i]);
+        else if (strcmp(argv[i], "-n") == 0 && i + 1 < argc) o->total = strtoull(argv[++i], NULL, 10);
+        else return -1;
     }
-    if (conc < 1) conc = 1;
-    char host[128], port[16];
+    if (o->conc < 1) o->conc = 1;
+    return 0;
+}
+
+static int split_addr(const char *addr, char *host, size_t hcap, char *port, size_t pcap) {
     const char *colon = strrchr(addr, ':');
-    if (!colon) return 2;
-    snprintf(host, sizeof host, "%.*s", (int)(colon - addr), addr);
-    snprintf(port, sizeof port, "%s", colon + 1);
-    uint64_t per = total / (uint64_t)conc;
-    if (per == 0) per = 1;
-    uint64_t n = per * (uint64_t)conc;
-    uint64_t *lat = (uint64_t *)calloc((size_t)n, sizeof(uint64_t));
-    pthread_t *th = (pthread_t *)calloc((size_t)conc, sizeof(pthread_t));
-    TArg *args = (TArg *)calloc((size_t)conc, sizeof(TArg));
-    if (!lat || !th || !args) return 1;
-    uint64_t t0 = now_ns();
-    for (int i = 0; i < conc; i++) {
-        args[i].host = host; args[i].port = port; args[i].path = path;
-        args[i].per_thread = per; args[i].lat_ns = lat; args[i].idx_base = (uint64_t)i * per;
+    if (!colon) return -1;
+    snprintf(host, hcap, "%.*s", (int)(colon - addr), addr);
+    snprintf(port, pcap, "%s", colon + 1);
+    return 0;
+}
+
+static void lg_spawn(pthread_t *th, TArg *args, const LgOpts *o, const char *host,
+                     const char *port, uint64_t per, uint64_t *lat) {
+    for (int i = 0; i < o->conc; i++) {
+        args[i].host = host;
+        args[i].port = port;
+        args[i].path = o->path;
+        args[i].per_thread = per;
+        args[i].lat_ns = lat;
+        args[i].idx_base = (uint64_t)i * per;
         pthread_create(&th[i], NULL, worker, &args[i]);
     }
-    uint64_t ok200 = 0, ok403 = 0, other = 0, err = 0;
+}
+
+static LgTotals lg_join(pthread_t *th, const TArg *args, int conc) {
+    LgTotals tot = { 0, 0, 0, 0 };
     for (int i = 0; i < conc; i++) {
         pthread_join(th[i], NULL);
-        ok200 += args[i].ok200; ok403 += args[i].ok403;
-        other += args[i].other; err += args[i].err;
+        tot.ok200 += args[i].ok200;
+        tot.ok403 += args[i].ok403;
+        tot.other += args[i].other;
+        tot.err += args[i].err;
     }
-    uint64_t elapsed = now_ns() - t0;
+    return tot;
+}
+
+static size_t lat_compact(uint64_t *lat, uint64_t n) {
     size_t valid = 0;
-    for (uint64_t i = 0; i < n; i++) if (lat[i] > 0) lat[valid++] = lat[i];
-    qsort(lat, valid, sizeof(uint64_t), cmp_u64);
+    for (uint64_t i = 0; i < n; i++) {
+        if (lat[i] > 0) lat[valid++] = lat[i];
+    }
+    return valid;
+}
+
+static void lg_report(uint64_t n, int conc, uint64_t elapsed, const uint64_t *lat,
+                      size_t valid, const LgTotals *tot) {
     double avg_us = 0.0;
     for (size_t i = 0; i < valid; i++) avg_us += (double)lat[i] / 1000.0;
     if (valid) avg_us /= (double)valid;
@@ -182,13 +226,41 @@ int main(int argc, char **argv) {
     uint64_t p90 = valid ? lat[(size_t)((valid - 1) * 90 / 100)] : 0;
     uint64_t p99 = valid ? lat[(size_t)((valid - 1) * 99 / 100)] : 0;
     double secs = (double)elapsed / 1e9;
+    double qps = secs > 0 ? (double)n / secs : 0.0;
+    double max_us = valid ? (double)lat[valid - 1] / 1000.0 : 0.0;
     printf("requests=%llu (200=%llu 403=%llu other=%llu err=%llu) conc=%d elapsed=%.3fs qps=%.0f "
            "avg=%.1fus p50=%.1fus p90=%.1fus p99=%.1fus max=%.1fus\n",
-           (unsigned long long)n, (unsigned long long)ok200, (unsigned long long)ok403,
-           (unsigned long long)other, (unsigned long long)err, conc, secs,
-           secs > 0 ? (double)n / secs : 0.0, avg_us,
+           (unsigned long long)n, (unsigned long long)tot->ok200,
+           (unsigned long long)tot->ok403, (unsigned long long)tot->other,
+           (unsigned long long)tot->err, conc, secs, qps, avg_us,
            valid ? (double)p50 / 1000.0 : 0.0, valid ? (double)p90 / 1000.0 : 0.0,
-           valid ? (double)p99 / 1000.0 : 0.0, valid ? (double)lat[valid - 1] / 1000.0 : 0.0);
-    free(lat); free(th); free(args);
-    return err ? 1 : 0;
+           valid ? (double)p99 / 1000.0 : 0.0, max_us);
+}
+
+int main(int argc, char **argv) {
+    LgOpts o;
+    if (lg_parse_args(argc, argv, &o) != 0) {
+        fprintf(stderr, "usage: %s [-a host:port] [-c conc] [-n total] [-p path]\n", argv[0]);
+        return 2;
+    }
+    char host[128], port[16];
+    if (split_addr(o.addr, host, sizeof host, port, sizeof port) != 0) return 2;
+    uint64_t per = o.total / (uint64_t)o.conc;
+    if (per == 0) per = 1;
+    uint64_t n = per * (uint64_t)o.conc;
+    uint64_t *lat = (uint64_t *)calloc((size_t)n, sizeof(uint64_t));
+    pthread_t *th = (pthread_t *)calloc((size_t)o.conc, sizeof(pthread_t));
+    TArg *args = (TArg *)calloc((size_t)o.conc, sizeof(TArg));
+    if (!lat || !th || !args) return 1;
+    uint64_t t0 = now_ns();
+    lg_spawn(th, args, &o, host, port, per, lat);
+    LgTotals tot = lg_join(th, args, o.conc);
+    uint64_t elapsed = now_ns() - t0;
+    size_t valid = lat_compact(lat, n);
+    qsort(lat, valid, sizeof(uint64_t), cmp_u64);
+    lg_report(n, o.conc, elapsed, lat, valid, &tot);
+    free(lat);
+    free(th);
+    free(args);
+    return tot.err ? 1 : 0;
 }

@@ -1,5 +1,5 @@
 /*
- * cmdi.h — 命令注入检测引擎 V3.5.1 公共 API（稳定接口，不含规则数据、协议层与 CLI）
+ * cmdi.h — 命令注入检测引擎 V3.5.2 公共 API（稳定接口，不含规则数据、协议层与 CLI）
  *
  * 职责边界：本库只检测“单条 shell 命令串”这一检测对象（纯命令检查）。
  *   HTTP 请求解析、URL/JSON/multipart 取参、协议解码、分块/压缩处理均不属于引擎库，
@@ -36,7 +36,7 @@ extern "C" {
 
 #define CMDI_RULESET_MAGIC           0x32564D43u  /* "CMV2" */
 #define CMDI_RULESET_FORMAT_VERSION  3u            /* v3：新增语法/方言特性开关与评分配置字段 */
-#define CMDI_VERSION_STRING          "3.5.1"       /* 引擎库语义化版本（纯命令检测内核，不含协议层） */
+#define CMDI_VERSION_STRING          "3.5.2"       /* 引擎库语义化版本（纯命令检测内核，不含协议层） */
 #define CMDI_API_VERSION             4u            /* 公共 ABI 版本（cmdi.h 不兼容变更时递增） */
 
 /* 语法/特征命中位图（cmdi_result_t.syntax） */
@@ -122,7 +122,7 @@ CMDI_API void cmdi_eval(const cmdi_ruleset_t *rs, const char *input, size_t len,
 /* 辅助：名称字符串 */
 CMDI_API const char *cmdi_level_name(cmdi_level_t level);
 CMDI_API const char *cmdi_status_str(cmdi_status_t st);
-CMDI_API const char *cmdi_version(void);      /* "3.5.1" */
+CMDI_API const char *cmdi_version(void);      /* "3.5.2" */
 CMDI_API uint32_t    cmdi_api_version(void);  /* 4 */
 
 #ifdef __cplusplus

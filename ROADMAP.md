@@ -166,3 +166,9 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **验证**：selftest 61+7；`make eval` TPR **170/170**、FPR 0/122、adv 35/35、hard 0/90、~0.45 µs/eval；`make asan` 通过；BlazeHTTP 全量阈值 60 白样本误报 0/33,219、th=50 99、th=40 109（不变）、blackTP 47/658、cmd 41/41；共享库 9 符号；版本 3.5.1。
 - **仍未做**：裸 `curl/wget <url>` 58 分、`certutil` 文件解码、HTML 实体/压缩体（上层）、真实流量/CTStack 阈值校准、规则表 v4 功能标签。
 
+## 16. V3.5.2 圈复杂度治理与复用收敛（2027-01-01）
+
+- **目标**：全仓 C 函数圈复杂度（lizard CCN）不超过 16，同义实现能复用就复用，检测语义与规则包不变。
+- **结果**：改造前 37 个函数 CCN>16（最高 56），改造后 405 个函数 **0 个超限**（均值 6.45，最高 16）。解析器字符分派改 `LEX_TBL[256]` 查表；引擎/分类/解码/适配层按阶段拆纯函数；CLI 抽取 `strip_eol`/`split_tsv3`、解码器共享 `scan_hex2`/`scan_oct3`；`cmdi_wafd` 拆 `conn_*`/`chunk_*`/`wafd_*`，`loadgen` 拆 `resp_*`/`lg_*`。
+- **修复**：`lex_delayed_var` 对未闭合 `!` 未推进位置导致死循环，已回退普通字符处理（由整份语料回归捕获）。
+- **验证**：selftest 61+7、服务 15 项、`make eval` TPR 170/170 / FPR 0/122 / adv 35/35 / hard 0/90 / ~450 ns/eval、`make asan` 通过；BlazeHTTP 全量 th60 whiteFP 0/33,219、th50 99、th40 109、blackTP 47/658、cmd 41/41；共享库 9 符号；版本 3.5.2。

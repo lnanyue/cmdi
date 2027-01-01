@@ -182,8 +182,8 @@
     },
     "miss": [],
     "fp": [],
-    "bench_line": "payloads=292 iters=300000 total=134.685 ms  avg=448.9 ns/eval  sink=20323297",
-    "ns_per_eval": 448.9
+    "bench_line": "payloads=292 iters=300000 total=135.081 ms  avg=450.3 ns/eval  sink=20323297",
+    "ns_per_eval": 450.3
   },
   "syntax_adv": {
     "total": 35,
@@ -405,9 +405,9 @@
         0
       ]
     ],
-    "bench_line": "payloads=290 iters=300000 total=28.545 ms  avg=95.2 ns/eval  sink=9802522",
-    "ns_per_eval": 95.2,
-    "run_seconds": 1.67
+    "bench_line": "payloads=290 iters=300000 total=28.874 ms  avg=96.2 ns/eval  sink=9802522",
+    "ns_per_eval": 96.2,
+    "run_seconds": 1.62
   },
   "info": "blob=/Users/ming/Workbuddy/2026-12-26-19-36-36/cmdi/rules/cmdi_rules.blob\nformat_version=3 rules=437 slots=1024 (load=0.427)\nblob_size=19088 bytes (18.64 KiB) checksum=0xb50f85a5\nlayout: header=308B slot_table=16384B string_pool=2392B pad=0B\n"
 }

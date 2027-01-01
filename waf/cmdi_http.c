@@ -75,10 +75,27 @@ static bool ct_is_binary(const char *ct, size_t ctlen) {
     return false;
 }
 
+/* 跳过 ASCII 空白（空格/制表/CR/LF） */
+static size_t skip_ws(const char *s, size_t i, size_t n) {
+    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
+    return i;
+}
+
+/* 跳过行内水平空白（空格/制表） */
+static size_t skip_blanks(const char *s, size_t i, size_t end) {
+    while (i < end && (s[i] == ' ' || s[i] == '\t')) i++;
+    return i;
+}
+
+/* 行内 token 结束位置（到空白或行尾） */
+static size_t token_end(const char *s, size_t i, size_t end) {
+    while (i < end && s[i] != ' ' && s[i] != '\t') i++;
+    return i;
+}
+
 /* 无 Content-Type 或类型未识别时，按首个非空白字符嗅探 JSON 对象/数组 */
 static bool json_sniff(const char *b, size_t n) {
-    size_t i = 0;
-    while (i < n && (b[i] == ' ' || b[i] == '\t' || b[i] == '\r' || b[i] == '\n')) i++;
+    size_t i = skip_ws(b, 0, n);
     return i < n && (b[i] == '{' || b[i] == '[');
 }
 
@@ -133,17 +150,15 @@ bool cmdi_http_request_line(const char *head, size_t head_len,
     if (!head || !method || !method_len || !target || !target_len) return false;
     size_t next = 0;
     size_t end = line_end(head, head_len, 0, &next);
-    size_t i = 0;
-    while (i < end && head[i] != ' ' && head[i] != '\t') i++;
-    if (i == 0 || i >= end) return false;
+    size_t m1 = token_end(head, 0, end);
+    if (m1 == 0 || m1 >= end) return false;
+    size_t t0 = skip_blanks(head, m1, end);
+    size_t t1 = token_end(head, t0, end);
+    if (t1 == t0) return false;
     *method = head;
-    *method_len = i;
-    while (i < end && (head[i] == ' ' || head[i] == '\t')) i++;
-    size_t t0 = i;
-    while (i < end && head[i] != ' ' && head[i] != '\t') i++;
-    if (i == t0) return false;
+    *method_len = m1;
     *target = head + t0;
-    *target_len = i - t0;
+    *target_len = t1 - t0;
     return true;
 }
 
@@ -342,14 +357,13 @@ static bool eval_once(Inspect *c, const char *buf, size_t n, cmdi_result_t *best
 /* ---- base64 载荷变换 ---- */
 static bool b64_ch(char c) { return cmdi_b64val(c) >= 0 || c == '='; }
 
-/* 将 [s,s+n) 作为 base64（标准/URL 安全，允许无填充）解码；要求解码结果可读（>=85% 可打印），
- * 成功返回长度并写入 out（NUL 结尾），0 表示非有效载荷。 */
-static size_t b64_decode_if_text(const char *s, size_t n, char *out, size_t cap) {
-    if (n < 16 || n > 4096) return 0;
-    size_t pad = 0;
-    while (n > 0 && s[n - 1] == '=') { n--; pad++; }
-    if (pad > 2 || n < 16) return 0;
-    uint8_t bytes[3072];
+/* 可打印文本字节（含常见空白） */
+static bool text_byte_printable(uint8_t b) {
+    return (b >= 0x20 && b < 0x7F) || b == '\n' || b == '\t' || b == '\r';
+}
+
+/* base64 文本 → 字节；含非法字符或超 maxb 返回 0 */
+static size_t b64_decode_bytes(const char *s, size_t n, uint8_t *bytes, size_t maxb) {
     size_t nb = 0;
     int acc = 0, bits = 0;
     for (size_t i = 0; i < n; i++) {
@@ -359,23 +373,34 @@ static size_t b64_decode_if_text(const char *s, size_t n, char *out, size_t cap)
         bits += 6;
         if (bits >= 8) {
             bits -= 8;
-            if (nb >= sizeof bytes) return 0;
+            if (nb >= maxb) return 0;
             bytes[nb++] = (uint8_t)((acc >> bits) & 0xFF);
         }
     }
-    if (nb < 6) return 0;
+    return nb;
+}
+
+/* 解码结果是否至少 85% 可打印 */
+static bool bytes_mostly_printable(const uint8_t *bytes, size_t nb) {
     size_t printable = 0;
-    for (size_t i = 0; i < nb; i++) {
-        uint8_t b = bytes[i];
-        if ((b >= 0x20 && b < 0x7F) || b == '\n' || b == '\t' || b == '\r') printable++;
-    }
-    if (printable * 100 < nb * 85) return 0;
-    for (size_t i = 0; i < nb && i + 1 < cap; i++) {
-        uint8_t b = bytes[i];
-        bool ok = (b >= 0x20 && b < 0x7F) || b == '\n' || b == '\t' || b == '\r';
-        out[i] = ok ? (char)b : ' ';
-    }
+    for (size_t i = 0; i < nb; i++)
+        if (text_byte_printable(bytes[i])) printable++;
+    return printable * 100 >= nb * 85;
+}
+
+/* 将 [s,s+n) 作为 base64（标准/URL 安全，允许无填充）解码；要求解码结果可读（>=85% 可打印），
+ * 成功返回长度并写入 out（NUL 结尾），0 表示非有效载荷。 */
+static size_t b64_decode_if_text(const char *s, size_t n, char *out, size_t cap) {
+    if (n < 16 || n > 4096) return 0;
+    size_t pad = 0;
+    while (n > 0 && s[n - 1] == '=') { n--; pad++; }
+    if (pad > 2 || n < 16) return 0;
+    uint8_t bytes[3072];
+    size_t nb = b64_decode_bytes(s, n, bytes, sizeof bytes);
+    if (nb < 6 || !bytes_mostly_printable(bytes, nb)) return 0;
     size_t o = nb < cap - 1 ? nb : cap - 1;
+    for (size_t i = 0; i < o; i++)
+        out[i] = text_byte_printable(bytes[i]) ? (char)bytes[i] : ' ';
     out[o] = '\0';
     return o;
 }
@@ -437,6 +462,60 @@ static size_t url_chain(Inspect *c, const char *cur, size_t curlen, char *dst, b
     return lastlen;
 }
 
+/* 原文直接求值（非 url_mode），若含 %XX 追加 URL 解码链；返回最终长度并更新 *last_out */
+static size_t param_plain_layer(Inspect *c, const char *raw, size_t rawlen, bool plus_space,
+                                int max_layers, int pre_layers, bool *trunc_v,
+                                cmdi_result_t *best, bool *has_best, uint8_t *layers,
+                                const char **last_out) {
+    size_t n = rawlen;
+    if (n >= HTTP_VAL_CAP) { n = HTTP_VAL_CAP - 1; *trunc_v = true; }
+    memcpy(c->val, raw, n);
+    c->val[n] = '\0';
+    eval_once(c, c->val, n, best, has_best);
+    const char *last = c->val;
+    size_t lastlen = n;
+    if (rawlen > 0 && has_percent(c->val, n)) {
+        const char *tail = NULL;
+        int used = 0;
+        lastlen = url_chain(c, c->val, n, c->val2, plus_space, max_layers, false, &used,
+                            trunc_v, best, has_best, &tail);
+        last = tail;
+        uint8_t total = (uint8_t)(pre_layers + used);
+        if (total > *layers) *layers = total;
+    }
+    *last_out = last;
+    return lastlen;
+}
+
+/* Unicode 逃逸层（\uXXXX）：在已解码文本上再解一层并求值，必要时再追加一层 URL 解码 */
+static void param_unicode_layer(Inspect *c, cmdi_result_t *best, bool *has_best,
+                                const char **lastp, size_t *lastlenp, uint8_t *layers,
+                                bool plus_space) {
+    const char *last = *lastp;
+    size_t lastlen = *lastlenp;
+    if (!last || lastlen == 0 || !has_u_escape(last, lastlen)) return;
+    cmdi_http_result_t *r = c->res;
+    char *dst = (last == c->val) ? c->val2 : c->val;
+    bool t = false;
+    size_t ul = unicode_decode(last, lastlen, dst, HTTP_VAL_CAP, &t);
+    if (t) r->truncated |= CMDI_HTTP_TRUNC_VALUE;
+    eval_once(c, dst, ul, best, has_best);
+    if (*layers < 255) (*layers)++;
+    last = dst;
+    lastlen = ul;
+    if (ul > 0 && has_percent(dst, ul)) {
+        char *dst2 = (dst == c->val) ? c->val2 : c->val;
+        bool t2 = false;
+        size_t dl = url_decode(dst, ul, dst2, HTTP_VAL_CAP, plus_space, &t2);
+        if (t2) r->truncated |= CMDI_HTTP_TRUNC_VALUE;
+        eval_once(c, dst2, dl, best, has_best);
+        last = dst2;
+        lastlen = dl;
+    }
+    *lastp = last;
+    *lastlenp = lastlen;
+}
+
 /*
  * 统一参数求值入口：raw[0..rawlen) 为原始值（不要求 NUL 结尾）。
  *   url_mode=true ：先做 URL 解码再求值（最多 decode_layers 层；表单/Cookie 含 '+'→' '）；
@@ -461,51 +540,19 @@ static void eval_param(Inspect *c, const char *name, size_t nlen, cmdi_param_src
     const char *last = NULL;
     size_t lastlen = 0;
     int max_layers = (int)c->o->decode_layers;
-    int used = 0;
 
     if (url_mode && rawlen > 0) {
+        int used = 0;
         lastlen = url_chain(c, raw, rawlen, c->val, plus_space, max_layers, true, &used,
                             &trunc_v, &best, &has_best, &last);
         layers = (uint8_t)used;
     } else {
-        size_t n = rawlen;
-        if (n >= HTTP_VAL_CAP) { n = HTTP_VAL_CAP - 1; trunc_v = true; }
-        memcpy(c->val, raw, n);
-        c->val[n] = '\0';
-        eval_once(c, c->val, n, &best, &has_best);
-        last = c->val;
-        lastlen = n;
-        /* 预处理后的文本里若仍有 %XX，继续追加 URL 解码层 */
-        if (rawlen > 0 && has_percent(c->val, n)) {
-            const char *tail = NULL;
-            lastlen = url_chain(c, c->val, n, c->val2, plus_space, max_layers, false, &used,
-                                &trunc_v, &best, &has_best, &tail);
-            last = tail;
-            uint8_t total = (uint8_t)(pre_layers + used);
-            if (total > layers) layers = total;
-        }
+        lastlen = param_plain_layer(c, raw, rawlen, plus_space, max_layers, pre_layers,
+                                    &trunc_v, &best, &has_best, &layers, &last);
     }
 
     /* Unicode 逃逸层（\uXXXX）：在已解码文本上再解一层并求值 */
-    if (last && lastlen > 0 && has_u_escape(last, lastlen)) {
-        char *dst = (last == c->val) ? c->val2 : c->val;
-        bool t = false;
-        size_t ul = unicode_decode(last, lastlen, dst, HTTP_VAL_CAP, &t);
-        if (t) r->truncated |= CMDI_HTTP_TRUNC_VALUE;
-        eval_once(c, dst, ul, &best, &has_best);
-        if (layers < 255) layers++;
-        last = dst;
-        lastlen = ul;
-        if (ul > 0 && has_percent(dst, ul)) {
-            char *dst2 = (dst == c->val) ? c->val2 : c->val;
-            bool t2 = false;
-            size_t dl = url_decode(dst, ul, dst2, HTTP_VAL_CAP, plus_space, &t2);
-            if (t2) r->truncated |= CMDI_HTTP_TRUNC_VALUE;
-            eval_once(c, dst2, dl, &best, &has_best);
-            last = dst2;
-            lastlen = dl;
-        }
-    }
+    param_unicode_layer(c, &best, &has_best, &last, &lastlen, &layers, plus_space);
 
     /* Base64 载荷层：文本中的 base64 片段（含嵌套 / JSON \uXXXX 内层）解码后递归求值 */
     if (last && lastlen > 0) scan_b64(c, last, lastlen, &best, &has_best, 0);
@@ -540,27 +587,107 @@ static void parse_kv(Inspect *c, const char *s, size_t n, cmdi_param_src_t src,
     }
 }
 
+static bool gql_kw_boundary(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '(' || c == '{';
+}
+
+static bool gql_kw_at(const char *s, size_t n, size_t i, const char *kw) {
+    size_t kl = strlen(kw);
+    if (i + kl > n || memcmp(s + i, kw, kl) != 0) return false;
+    return i + kl == n || gql_kw_boundary(s[i + kl]);
+}
+
 /* 值是否为 GraphQL 操作文档（query/mutation/subscription/fragment 开头且含选择集 '{'）。
  * 这类文档是 GraphQL 查询语言，不是 shell 命令面；仅对字段名为 query 的值启用该跳过策略。 */
 static bool looks_like_graphql_doc(const char *s, size_t n) {
-    size_t i = 0;
-    while (i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\r' || s[i] == '\n')) i++;
     static const char *const KW[] = {"query", "mutation", "subscription", "fragment"};
+    size_t i = skip_ws(s, 0, n);
     bool kw = false;
-    for (size_t k = 0; k < sizeof KW / sizeof KW[0]; k++) {
-        size_t kl = strlen(KW[k]);
-        if (i + kl <= n && memcmp(s + i, KW[k], kl) == 0 &&
-            (i + kl == n || s[i + kl] == ' ' || s[i + kl] == '\t' || s[i + kl] == '\r' ||
-             s[i + kl] == '\n' || s[i + kl] == '(' || s[i + kl] == '{')) {
-            kw = true;
-            break;
-        }
-    }
+    for (size_t k = 0; k < sizeof KW / sizeof KW[0]; k++)
+        if (gql_kw_at(s, n, i, KW[k])) { kw = true; break; }
     if (!kw) return false;
     size_t lim = n < 512 ? n : 512;
     for (size_t k = i; k < lim; k++)
         if (s[k] == '{') return true;
     return false;
+}
+
+/* JSON 单字符转义映射；'u' 返回 0（由调用方走 \uXXXX 分支），未知转义原样返回 */
+static char json_esc_byte(char e) {
+    switch (e) {
+        case '"': case '\\': case '/': return e;
+        case 'b': return '\b';
+        case 'f': return '\f';
+        case 'n': return '\n';
+        case 'r': return '\r';
+        case 't': return '\t';
+        case 'u': return 0;
+        default: return e;
+    }
+}
+
+static void json_out_put(Inspect *c, char ch, size_t *outlen, bool *trunc) {
+    if (*outlen + 1 >= HTTP_VAL_CAP) { *trunc = true; return; }
+    c->val2[(*outlen)++] = ch;
+}
+
+/* 解析 \uXXXX 并写入 val2；成功返回 true（*ip 前移到转义之后） */
+static bool json_u_escape(Inspect *c, const char *s, size_t n, size_t *ip,
+                          size_t *outlen, bool *trunc) {
+    char u8[4];
+    size_t consumed = 0;
+    size_t ul = u_escape_at(s, n, *ip, u8, &consumed);
+    if (ul == 0) return false;
+    *ip += consumed;
+    for (size_t k = 0; k < ul; k++) json_out_put(c, u8[k], outlen, trunc);
+    return true;
+}
+
+/* 反转义一个 JSON 字符串到 c->val2；i 指向起始引号之后。
+ * 遇到闭合引号返回 true 并回写位置、输出长度与截断标记；未闭合返回 false。 */
+static bool json_read_string(Inspect *c, const char *s, size_t n, size_t *ip,
+                             size_t *olenp, bool *truncp) {
+    size_t i = *ip, outlen = 0;
+    bool trunc = false;
+    while (i < n) {
+        char sc = s[i];
+        if (sc == '\\' && i + 1 < n) {
+            char e = s[i + 1];
+            i += 2;
+            if (e == 'u' && json_u_escape(c, s, n, &i, &outlen, &trunc)) continue;
+            char emit = json_esc_byte(e);
+            if (emit) json_out_put(c, emit, &outlen, &trunc);
+            continue;
+        }
+        if (sc == '"') {
+            i++;
+            c->val2[outlen] = '\0';
+            *ip = i;
+            *olenp = outlen;
+            *truncp = trunc;
+            return true;
+        }
+        json_out_put(c, sc, &outlen, &trunc);
+        i++;
+    }
+    return false;
+}
+
+/* 单个 JSON 字符串值：键值配对时以键名为参数名送检（query 字段跳过 GraphQL 文档） */
+static void parse_json_value(Inspect *c, const char *name, size_t namelen, bool *last_was_key,
+                             const char *val, size_t vlen) {
+    if (namelen > 0 && *last_was_key) {
+        if (namelen == 5 && mem_ieq(name, namelen, "query") &&
+            looks_like_graphql_doc(val, vlen)) {
+            /* GraphQL 查询文档：记一次空扫描（0 分），不把字段名当作 shell 命令 */
+            eval_param(c, name, namelen, CMDI_SRC_JSON, "", 0, false, false, 1);
+        } else {
+            eval_param(c, name, namelen, CMDI_SRC_JSON, val, vlen, false, false, 1);
+        }
+        *last_was_key = false;
+        return;
+    }
+    eval_param(c, "json", 4, CMDI_SRC_JSON, val, vlen, false, false, 1);
 }
 
 /* JSON：提取所有字符串值（键名仅作为参数名，不单独送检），反斜杠转义解码，\uXXXX -> UTF-8 */
@@ -570,168 +697,141 @@ static void parse_json(Inspect *c, const char *s, size_t n) {
     bool last_was_key = false;
     size_t i = 0;
     while (i < n) {
-        unsigned char ch = (unsigned char)s[i];
-        if (ch == '"') {
-            size_t outlen = 0;
-            bool trunc = false;
-            bool closed = false;
-            i++; /* 跳过起始引号 */
-            /* 第一遍：反转义到 val2（即 JSON 字符串值文本） */
-            while (i < n) {
-                char sc = s[i];
-                if (sc == '\\' && i + 1 < n) {
-                    char e = s[i + 1];
-                    i += 2;
-                    char emit = 0;
-                    switch (e) {
-                        case '"': case '\\': case '/': emit = e; break;
-                        case 'b': emit = '\b'; break;
-                        case 'f': emit = '\f'; break;
-                        case 'n': emit = '\n'; break;
-                        case 'r': emit = '\r'; break;
-                        case 't': emit = '\t'; break;
-                        case 'u': {
-                            char u8[4];
-                            size_t consumed = 0;
-                            size_t ul = u_escape_at(s, n, i, u8, &consumed);
-                            if (ul > 0) {
-                                i += consumed;
-                                for (size_t k = 0; k < ul; k++) {
-                                    if (outlen + 1 >= HTTP_VAL_CAP) { trunc = true; break; }
-                                    c->val2[outlen++] = u8[k];
-                                }
-                                continue;
-                            }
-                            emit = 'u';
-                            break;
-                        }
-                        default: emit = e; break;
-                    }
-                    if (emit && outlen + 1 < HTTP_VAL_CAP) c->val2[outlen++] = emit;
-                    else if (emit) trunc = true;
-                    continue;
-                }
-                if (sc == '"') { i++; closed = true; break; }
-                if (outlen + 1 < HTTP_VAL_CAP) c->val2[outlen++] = sc;
-                else trunc = true;
-                i++;
-            }
-            if (!closed) break;
-            c->val2[outlen] = '\0';
-            /* 判断是键还是值：值后面（跳过空白）是 ',' '}' ']' 或结束；键后面是 ':' */
-            size_t k = i;
-            while (k < n && (s[k] == ' ' || s[k] == '\t' || s[k] == '\r' || s[k] == '\n')) k++;
-            if (k < n && s[k] == ':') {
-                /* 键名：只记录名字 */
-                size_t cp = outlen < HTTP_NAME_MAX - 1 ? outlen : HTTP_NAME_MAX - 1;
-                memcpy(name, c->val2, cp);
-                name[cp] = '\0';
-                namelen = cp;
-                last_was_key = true;
-                i = k + 1;
-                continue;
-            }
-            /* 字符串值：送入引擎（预处理层=1 表示已反转义；后续若还有 %XX 可再加 URL 解码层） */
-            if (trunc) c->res->truncated |= CMDI_HTTP_TRUNC_VALUE;
-            if (namelen > 0 && last_was_key) {
-                if (namelen == 5 && mem_ieq(name, namelen, "query") &&
-                    looks_like_graphql_doc(c->val2, outlen)) {
-                    /* GraphQL 查询文档：记一次空扫描（0 分），不把字段名当作 shell 命令 */
-                    eval_param(c, name, namelen, CMDI_SRC_JSON, "", 0, false, false, 1);
-                } else {
-                    eval_param(c, name, namelen, CMDI_SRC_JSON, c->val2, outlen, false, false, 1);
-                }
-                last_was_key = false;
-            } else {
-                eval_param(c, "json", 4, CMDI_SRC_JSON, c->val2, outlen, false, false, 1);
-            }
-            namelen = 0;
+        if (s[i] != '"') { i++; continue; }
+        i++; /* 跳过起始引号 */
+        size_t outlen = 0;
+        bool trunc = false;
+        if (!json_read_string(c, s, n, &i, &outlen, &trunc)) break;
+        /* 判断是键还是值：值后面（跳过空白）是 ',' '}' ']' 或结束；键后面是 ':' */
+        size_t k = skip_ws(s, i, n);
+        if (k < n && s[k] == ':') {
+            /* 键名：只记录名字 */
+            size_t cp = outlen < HTTP_NAME_MAX - 1 ? outlen : HTTP_NAME_MAX - 1;
+            memcpy(name, c->val2, cp);
+            name[cp] = '\0';
+            namelen = cp;
+            last_was_key = true;
+            i = k + 1;
             continue;
         }
-        i++;
+        /* 字符串值：送入引擎（预处理层=1 表示已反转义；后续若还有 %XX 可再加 URL 解码层） */
+        if (trunc) c->res->truncated |= CMDI_HTTP_TRUNC_VALUE;
+        parse_json_value(c, name, namelen, &last_was_key, c->val2, outlen);
+        namelen = 0;
     }
 }
 
-/* multipart/form-data：提取各文本域内容；二进制（image/、octet-stream）跳过求值 */
-static void parse_multipart(Inspect *c, const char *ct, size_t ctlen, const char *body, size_t blen) {
+/* 从 Content-Type 中提取 boundary 并构造 "--boundary" 分隔符 */
+static bool mp_make_delim(const char *ct, size_t ctlen, char *delim, size_t *dlenp) {
     size_t bpos = find_ci(ct, ctlen, "boundary=");
-    if (bpos == SIZE_MAX) return;
+    if (bpos == SIZE_MAX) return false;
     size_t bstart = bpos + 9;
-    if (bstart >= ctlen) return;
+    if (bstart >= ctlen) return false;
     size_t bend = bstart;
     while (bend < ctlen && ct[bend] != ';' && ct[bend] != ' ' && ct[bend] != '\t') bend++;
-    if (bend <= bstart) return;
+    if (bend <= bstart) return false;
     if (ct[bstart] == '"' && bend > bstart + 1 && ct[bend - 1] == '"') {
         bstart++;
         bend--;
     }
-    size_t boundary_len = bend - bstart;
-    if (boundary_len == 0 || boundary_len > 70) return;
-
-    char delim[80];
+    size_t blen = bend - bstart;
+    if (blen == 0 || blen > 70) return false;
     delim[0] = '-';
     delim[1] = '-';
-    memcpy(delim + 2, ct + bstart, boundary_len);
-    size_t dlen = boundary_len + 2;
+    memcpy(delim + 2, ct + bstart, blen);
+    *dlenp = blen + 2;
+    return true;
+}
 
-    size_t pos = find_bytes(body, blen, delim, dlen);
-    if (pos == SIZE_MAX) return;
-    while (pos != SIZE_MAX) {
-        size_t p = pos + dlen;
-        if (p + 2 <= blen && body[p] == '-' && body[p + 1] == '-') break; /* 结束边界 */
-        if (p + 2 <= blen && body[p] == '\r' && body[p + 1] == '\n') p += 2;
-        else if (p < blen && body[p] == '\n') p += 1;
-        else break;
+static bool mp_boundary_end(const char *body, size_t blen, size_t p) {
+    return p + 2 <= blen && body[p] == '-' && body[p + 1] == '-';
+}
 
-        /* 分片头部结束（复用公共头部结束探测） */
-        size_t hlen = 0;
-        if (!cmdi_http_head_end(body + p, blen - p, &hlen) || hlen < 2) break;
-        size_t hbody = p + hlen;
-        size_t hend = (hlen >= 4 && body[hbody - 4] == '\r' && body[hbody - 3] == '\n')
-                          ? hbody - 4 : hbody - 2;
+/* 定位分片：跳过边界后的换行并探测分片头结束；失败返回 false（含结束边界） */
+static bool mp_locate_part(const char *body, size_t blen, size_t pos, size_t dlen,
+                           size_t *pp, size_t *hbodyp, size_t *hendp) {
+    size_t p = pos + dlen;
+    if (mp_boundary_end(body, blen, p)) return false; /* 结束边界 */
+    if (p + 2 <= blen && body[p] == '\r' && body[p + 1] == '\n') p += 2;
+    else if (p < blen && body[p] == '\n') p += 1;
+    else return false;
+    /* 分片头部结束（复用公共头部结束探测） */
+    size_t hlen = 0;
+    if (!cmdi_http_head_end(body + p, blen - p, &hlen) || hlen < 2) return false;
+    size_t hbody = p + hlen;
+    size_t hend = (hlen >= 4 && body[hbody - 4] == '\r' && body[hbody - 3] == '\n')
+                      ? hbody - 4 : hbody - 2;
+    *pp = p;
+    *hbodyp = hbody;
+    *hendp = hend;
+    return true;
+}
 
-        /* 下一个边界（前导换行） */
-        size_t next = find_bytes(body + hbody, blen - hbody, delim, dlen);
-        while (next != SIZE_MAX) {
-            size_t abs = hbody + next;
-            char prev = abs > hbody ? body[abs - 1] : 0;
-            if (prev == '\n') break;
-            next = find_bytes(body + abs + 1, blen - abs - 1, delim, dlen);
-            if (next != SIZE_MAX) next += abs + 1 - hbody;
-        }
-        if (next == SIZE_MAX) break;
-        size_t cend = hbody + next;
-        while (cend > hbody && (body[cend - 1] == '\n' || body[cend - 1] == '\r')) cend--;
-
-        /* 分片名 */
-        const char *ph = body + p;
-        size_t phlen = hend - p;
-        char name[HTTP_NAME_MAX];
-        size_t namelen = 0;
-        size_t np = find_ci(ph, phlen, "name=\"");
-        if (np != SIZE_MAX) {
-            size_t ns = np + 6;
-            size_t ne = ns;
-            while (ne < phlen && ph[ne] != '"') ne++;
-            namelen = ne - ns;
-            if (namelen >= HTTP_NAME_MAX) namelen = HTTP_NAME_MAX - 1;
-            memcpy(name, ph + ns, namelen);
-        } else {
-            memcpy(name, "part", 4);
-            namelen = 4;
-        }
-        name[namelen] = '\0';
-
-        bool skip = (find_ci(ph, phlen, "content-type: image/") != SIZE_MAX ||
-                     find_ci(ph, phlen, "content-type: application/octet-stream") != SIZE_MAX);
-        if (!skip && cend > hbody)
-            eval_param(c, name, namelen, CMDI_SRC_MULTIPART, body + hbody, cend - hbody, true, true, 0);
-
-        pos = cend + 1;
-        if (pos >= blen) break;
-        size_t again = find_bytes(body + pos, blen - pos, delim, dlen);
-        pos = (again == SIZE_MAX) ? SIZE_MAX : pos + again;
+/* 下一个“前导换行 + 边界”的绝对偏移；未找到返回 SIZE_MAX */
+static size_t mp_next_boundary(const char *body, size_t blen, size_t hbody,
+                               const char *delim, size_t dlen) {
+    size_t next = find_bytes(body + hbody, blen - hbody, delim, dlen);
+    while (next != SIZE_MAX) {
+        size_t abs = hbody + next;
+        char prev = abs > hbody ? body[abs - 1] : 0;
+        if (prev == '\n') return abs;
+        next = find_bytes(body + abs + 1, blen - abs - 1, delim, dlen);
+        if (next != SIZE_MAX) next += abs + 1 - hbody;
     }
+    return SIZE_MAX;
+}
+
+static size_t mp_part_name(const char *ph, size_t phlen, char *name) {
+    size_t np = find_ci(ph, phlen, "name=\"");
+    if (np == SIZE_MAX) {
+        memcpy(name, "part", 4);
+        name[4] = '\0';
+        return 4;
+    }
+    size_t ns = np + 6;
+    size_t ne = ns;
+    while (ne < phlen && ph[ne] != '"') ne++;
+    size_t namelen = ne - ns;
+    if (namelen >= HTTP_NAME_MAX) namelen = HTTP_NAME_MAX - 1;
+    memcpy(name, ph + ns, namelen);
+    name[namelen] = '\0';
+    return namelen;
+}
+
+/* 处理一个 multipart 分片：提取文本域并求值；返回下一个边界搜索位置（SIZE_MAX 表示结束） */
+static size_t mp_one_part(Inspect *c, const char *body, size_t blen, size_t start,
+                          const char *delim, size_t dlen) {
+    size_t p = 0, hbody = 0, hend = 0;
+    if (!mp_locate_part(body, blen, start, dlen, &p, &hbody, &hend)) return SIZE_MAX;
+    size_t next = mp_next_boundary(body, blen, hbody, delim, dlen);
+    if (next == SIZE_MAX) return SIZE_MAX;
+    size_t cend = next;
+    while (cend > hbody && (body[cend - 1] == '\n' || body[cend - 1] == '\r')) cend--;
+
+    const char *ph = body + p;
+    size_t phlen = hend - p;
+    char name[HTTP_NAME_MAX];
+    size_t namelen = mp_part_name(ph, phlen, name);
+
+    bool skip = (find_ci(ph, phlen, "content-type: image/") != SIZE_MAX ||
+                 find_ci(ph, phlen, "content-type: application/octet-stream") != SIZE_MAX);
+    if (!skip && cend > hbody)
+        eval_param(c, name, namelen, CMDI_SRC_MULTIPART, body + hbody, cend - hbody, true, true, 0);
+
+    size_t pos = cend + 1;
+    if (pos >= blen) return SIZE_MAX;
+    size_t again = find_bytes(body + pos, blen - pos, delim, dlen);
+    return (again == SIZE_MAX) ? SIZE_MAX : pos + again;
+}
+
+/* multipart/form-data：提取各文本域内容；二进制（image/、octet-stream）跳过求值 */
+static void parse_multipart(Inspect *c, const char *ct, size_t ctlen, const char *body, size_t blen) {
+    char delim[80];
+    size_t dlen = 0;
+    if (!mp_make_delim(ct, ctlen, delim, &dlen)) return;
+    size_t pos = find_bytes(body, blen, delim, dlen);
+    while (pos != SIZE_MAX)
+        pos = mp_one_part(c, body, blen, pos, delim, dlen);
 }
 
 /* 结构头/框架头：不送检（值由 HTTP 语义固定，非用户可控输入面） */
@@ -772,92 +872,96 @@ const char *cmdi_http_src_name(cmdi_param_src_t src) {
     return (v < sizeof SRC_NAMES / sizeof SRC_NAMES[0]) ? SRC_NAMES[v] : "?";
 }
 
-cmdi_status_t cmdi_http_inspect(const cmdi_ruleset_t *rs, const char *req, size_t len,
-                                const cmdi_http_opts_t *opts_in, cmdi_http_result_t *out) {
-    if (!out) return CMDI_ERR_ARG;
-    memset(out, 0, sizeof *out);
-    out->top_source = CMDI_SRC_PATH;
-    if (!rs || !req || len == 0) return CMDI_ERR_ARG;
+/* 请求元信息（头部解析产物） */
+typedef struct {
+    char        ct[HTTP_CT_MAX];
+    size_t      ct_len;
+    size_t      content_length;
+    bool        has_cl;
+    const char *cookie;
+    size_t      cookie_len;
+    bool        body_follows;
+    bool        body_encoded;   /* Content-Encoding 非 identity：压缩体不在此层解码 */
+} ReqMeta;
 
-    cmdi_http_opts_t def;
-    cmdi_http_opts_default(&def);
-    const cmdi_http_opts_t *opts = opts_in ? opts_in : &def;
-    cmdi_http_opts_t o = *opts;
-    if (o.max_body == 0) o.max_body = CMDI_HTTP_BODY_MAX_DEF;
-    if (o.max_params == 0) o.max_params = CMDI_HTTP_PARAMS_MAX_DEF;
-    if (o.warn_score == 0) o.warn_score = 40;
-    if (o.block_score == 0) o.block_score = 60;
-    if (o.decode_layers == 0) o.decode_layers = CMDI_HTTP_DECODE_LAYERS_DEF;
-    if (o.decode_layers > 3) o.decode_layers = 3;
-    if (o.block_score < o.warn_score) o.block_score = o.warn_score;
-    o.inspect_headers = o.inspect_headers ? 1 : 0;
-    o.inspect_path = o.inspect_path ? 1 : 0;
+/* 规范化选项：零值填充默认并夹紧范围 */
+static void http_opts_norm(const cmdi_http_opts_t *opts_in, cmdi_http_opts_t *def,
+                           cmdi_http_opts_t *o) {
+    cmdi_http_opts_default(def);
+    const cmdi_http_opts_t *opts = opts_in ? opts_in : def;
+    *o = *opts;
+    if (o->max_body == 0) o->max_body = CMDI_HTTP_BODY_MAX_DEF;
+    if (o->max_params == 0) o->max_params = CMDI_HTTP_PARAMS_MAX_DEF;
+    if (o->warn_score == 0) o->warn_score = 40;
+    if (o->block_score == 0) o->block_score = 60;
+    if (o->decode_layers == 0) o->decode_layers = CMDI_HTTP_DECODE_LAYERS_DEF;
+    if (o->decode_layers > 3) o->decode_layers = 3;
+    if (o->block_score < o->warn_score) o->block_score = o->warn_score;
+    o->inspect_headers = o->inspect_headers ? 1 : 0;
+    o->inspect_path = o->inspect_path ? 1 : 0;
+}
 
-    Inspect c;
-    c.rs = rs;
-    c.o = &o;
-    c.res = out;
-
-    /* ---- 请求行：METHOD SP request-target SP HTTP/1.x（与参考服务共用解析器） ---- */
+/* 解析请求行 METHOD SP request-target SP HTTP/1.x，并校验版本前缀 */
+static bool http_parse_request_line(const char *req, size_t len, const char **targetp,
+                                    size_t *target_lenp, size_t *posp) {
     size_t pos = 0;
     size_t rl_end = line_end(req, len, 0, &pos);
-    if (rl_end == 0) return CMDI_ERR_HTTP;
+    if (rl_end == 0) return false;
     const char *method = NULL, *target = NULL;
     size_t method_len = 0, target_len = 0;
     if (!cmdi_http_request_line(req, rl_end, &method, &method_len, &target, &target_len))
-        return CMDI_ERR_HTTP;
+        return false;
     (void)method; (void)method_len;
     size_t i = (size_t)(target - req) + target_len;
     while (i < rl_end && (req[i] == ' ' || req[i] == '\t')) i++;
-    if (i + 5 > rl_end || memcmp(req + i, "HTTP/", 5) != 0) return CMDI_ERR_HTTP;
+    if (i + 5 > rl_end || memcmp(req + i, "HTTP/", 5) != 0) return false;
+    *targetp = target;
+    *target_lenp = target_len;
+    *posp = pos;
+    return true;
+}
 
-    /* ---- 头部 ---- */
-    char ct[HTTP_CT_MAX];
-    size_t ct_len = 0;
-    size_t content_length = 0;
-    bool has_cl = false;
-    const char *cookie = NULL;
-    size_t cookie_len = 0;
-    bool body_follows = false;
-    bool body_encoded = false;   /* Content-Encoding 非 identity：压缩体不在此层解码 */
+/* 解析单个头部行：提取 Content-Type / Content-Length / Cookie / Content-Encoding，其余按需送检 */
+static void http_header_line(Inspect *c, const char *line, size_t llen, ReqMeta *m) {
+    const char *hn = NULL, *val = NULL;
+    size_t nlen = 0, vlen = 0;
+    if (!parse_header_field(line, llen, &hn, &nlen, &val, &vlen)) {
+        c->res->truncated |= CMDI_HTTP_SKIP_MALFORMED;
+    } else if (mem_ieq(hn, nlen, "content-length")) {
+        size_t v = 0;
+        if (cmdi_http_content_length(val, vlen, &v)) { m->content_length = v; m->has_cl = true; }
+    } else if (mem_ieq(hn, nlen, "content-type")) {
+        size_t cp = vlen < HTTP_CT_MAX - 1 ? vlen : HTTP_CT_MAX - 1;
+        memcpy(m->ct, val, cp);
+        m->ct[cp] = '\0';
+        m->ct_len = cp;
+    } else if (mem_ieq(hn, nlen, "cookie")) {
+        m->cookie = val;
+        m->cookie_len = vlen;
+    } else if (mem_ieq(hn, nlen, "content-encoding")) {
+        if (vlen > 0 && !mem_ieq(val, vlen, "identity")) m->body_encoded = true;
+    } else if (c->o->inspect_headers && nlen < 64 && !skip_header(hn, nlen)) {
+        eval_param(c, hn, nlen, CMDI_SRC_HEADER, val, vlen, true, false, 0);
+    }
+}
 
-    size_t p = pos;
+/* 扫描头部直到空行；返回报文体起始偏移 */
+static size_t http_scan_headers(Inspect *c, const char *req, size_t len, size_t p, ReqMeta *m) {
     while (p < len) {
-        size_t next;
+        size_t next = 0;
         size_t eol = line_end(req, len, p, &next);
         if (eol == p) { /* 空行：头部结束 */
-            p = next;
-            body_follows = true;
-            break;
+            m->body_follows = true;
+            return next;
         }
-        const char *line = req + p;
-        size_t llen = eol - p;
-        const char *hn = NULL, *val = NULL;
-        size_t nlen = 0, vlen = 0;
-        if (!parse_header_field(line, llen, &hn, &nlen, &val, &vlen)) {
-            out->truncated |= CMDI_HTTP_SKIP_MALFORMED;
-        } else if (mem_ieq(hn, nlen, "content-length")) {
-            size_t v = 0;
-            if (cmdi_http_content_length(val, vlen, &v)) { content_length = v; has_cl = true; }
-        } else if (mem_ieq(hn, nlen, "content-type")) {
-            size_t cp = vlen < HTTP_CT_MAX - 1 ? vlen : HTTP_CT_MAX - 1;
-            memcpy(ct, val, cp);
-            ct[cp] = '\0';
-            ct_len = cp;
-        } else if (mem_ieq(hn, nlen, "cookie")) {
-            cookie = val;
-            cookie_len = vlen;
-        } else if (mem_ieq(hn, nlen, "content-encoding")) {
-            if (vlen > 0 && !mem_ieq(val, vlen, "identity")) body_encoded = true;
-        } else if (o.inspect_headers && nlen < 64 && !skip_header(hn, nlen)) {
-            eval_param(&c, hn, nlen, CMDI_SRC_HEADER, val, vlen, true, false, 0);
-        }
+        http_header_line(c, req + p, eol - p, m);
         p = next;
     }
+    return p;
+}
 
-    /* ---- 目标：路径与查询串 ---- */
-    const char *tgt = target;
-    size_t tlen = target_len;
+/* 目标串：取路径与查询串（剥离绝对 URI 的 scheme://host 前缀） */
+static void http_scan_target(Inspect *c, const char *tgt, size_t tlen) {
     if (tlen >= 7 && (cmdi_ci_eq(tgt, "http://", 7) || (tlen >= 8 && cmdi_ci_eq(tgt, "https://", 8)))) {
         size_t skip = tgt[4] == 's' ? 8 : 7;
         while (skip < tlen && tgt[skip] != '/') skip++;
@@ -866,44 +970,78 @@ cmdi_status_t cmdi_http_inspect(const cmdi_ruleset_t *rs, const char *req, size_
     }
     const char *q = (const char *)memchr(tgt, '?', tlen);
     size_t path_len = q ? (size_t)(q - tgt) : tlen;
-    if (o.inspect_path && path_len > 0)
-        eval_param(&c, "path", 4, CMDI_SRC_PATH, tgt, path_len, true, false, 0);
-    if (q) parse_kv(&c, q + 1, tlen - path_len - (q ? 1 : 0), CMDI_SRC_QUERY, '&', false, true);
+    if (c->o->inspect_path && path_len > 0)
+        eval_param(c, "path", 4, CMDI_SRC_PATH, tgt, path_len, true, false, 0);
+    if (q) parse_kv(c, q + 1, tlen - path_len - 1, CMDI_SRC_QUERY, '&', false, true);
+}
 
-    /* ---- Cookie ---- */
-    if (cookie && cookie_len > 0) parse_kv(&c, cookie, cookie_len, CMDI_SRC_COOKIE, ';', true, false);
+/* 报文体按 Content-Type 分派解析 */
+static void http_scan_body(Inspect *c, const char *body, size_t body_len, const ReqMeta *m) {
+    bool has_ct = m->ct_len > 0;
+    if (has_ct && find_ci(m->ct, m->ct_len, "application/x-www-form-urlencoded") != SIZE_MAX) {
+        parse_kv(c, body, body_len, CMDI_SRC_FORM, '&', false, true);
+    } else if (has_ct && find_ci(m->ct, m->ct_len, "multipart/form-data") != SIZE_MAX) {
+        parse_multipart(c, m->ct, m->ct_len, body, body_len);
+    } else if ((has_ct && find_ci(m->ct, m->ct_len, "json") != SIZE_MAX) ||
+               ((!has_ct || !ct_is_binary(m->ct, m->ct_len)) && json_sniff(body, body_len))) {
+        parse_json(c, body, body_len);
+    } else if (!body_looks_binary(body, body_len)) {
+        eval_param(c, "body", 4, CMDI_SRC_BODY, body, body_len, false, false, 0);
+    }
+}
+
+/* 报文体阶段：Content-Length 裁剪、上限截断、压缩/二进制跳过 */
+static void http_scan_body_inspect(Inspect *c, const char *body, size_t avail, const ReqMeta *m) {
+    size_t body_len = avail;
+    if (m->has_cl) {
+        if (m->content_length < body_len) body_len = m->content_length;
+        else if (m->content_length > body_len) c->res->truncated |= CMDI_HTTP_SKIP_MALFORMED;
+    }
+    if (body_len > c->o->max_body) {
+        body_len = c->o->max_body;
+        c->res->truncated |= CMDI_HTTP_TRUNC_BODY;
+    }
+    if (body_len == 0) return;
+    if (m->body_encoded) {
+        c->res->truncated |= CMDI_HTTP_SKIP_MALFORMED; /* 压缩体未解码，本层不检查 */
+        return;
+    }
+    if (m->ct_len > 0 && ct_is_binary(m->ct, m->ct_len)) return; /* 二进制/媒体类型：不送检 */
+    http_scan_body(c, body, body_len, m);
+}
+
+cmdi_status_t cmdi_http_inspect(const cmdi_ruleset_t *rs, const char *req, size_t len,
+                                const cmdi_http_opts_t *opts_in, cmdi_http_result_t *out) {
+    if (!out) return CMDI_ERR_ARG;
+    memset(out, 0, sizeof *out);
+    out->top_source = CMDI_SRC_PATH;
+    if (!rs || !req || len == 0) return CMDI_ERR_ARG;
+
+    cmdi_http_opts_t def, o;
+    http_opts_norm(opts_in, &def, &o);
+
+    Inspect c;
+    c.rs = rs;
+    c.o = &o;
+    c.res = out;
+
+    /* ---- 请求行：METHOD SP request-target SP HTTP/1.x（与参考服务共用解析器） ---- */
+    const char *target = NULL;
+    size_t target_len = 0, pos = 0;
+    if (!http_parse_request_line(req, len, &target, &target_len, &pos)) return CMDI_ERR_HTTP;
+
+    /* ---- 头部 ---- */
+    ReqMeta m;
+    memset(&m, 0, sizeof m);
+    pos = http_scan_headers(&c, req, len, pos, &m);
+
+    /* ---- 目标：路径与查询串；Cookie ---- */
+    http_scan_target(&c, target, target_len);
+    if (m.cookie && m.cookie_len > 0)
+        parse_kv(&c, m.cookie, m.cookie_len, CMDI_SRC_COOKIE, ';', true, false);
 
     /* ---- 报文体 ---- */
-    if (body_follows && p < len) {
-        size_t body_len = len - p;
-        if (has_cl) {
-            if (content_length < body_len) body_len = content_length;
-            else if (content_length > body_len) out->truncated |= CMDI_HTTP_SKIP_MALFORMED;
-        }
-        if (body_len > o.max_body) {
-            body_len = o.max_body;
-            out->truncated |= CMDI_HTTP_TRUNC_BODY;
-        }
-        if (body_len > 0 && body_encoded) {
-            out->truncated |= CMDI_HTTP_SKIP_MALFORMED; /* 压缩体未解码，本层不检查 */
-        } else if (body_len > 0 && ct_len > 0 && ct_is_binary(ct, ct_len)) {
-            /* 二进制/媒体类型：不送检 */
-        } else if (body_len > 0) {
-            const char *body = req + p;
-            if (ct_len > 0 && find_ci(ct, ct_len, "application/x-www-form-urlencoded") != SIZE_MAX) {
-                parse_kv(&c, body, body_len, CMDI_SRC_FORM, '&', false, true);
-            } else if (ct_len > 0 && find_ci(ct, ct_len, "multipart/form-data") != SIZE_MAX) {
-                parse_multipart(&c, ct, ct_len, body, body_len);
-            } else if ((ct_len > 0 && find_ci(ct, ct_len, "json") != SIZE_MAX) ||
-                       ((ct_len == 0 || !ct_is_binary(ct, ct_len)) && json_sniff(body, body_len))) {
-                parse_json(&c, body, body_len);
-            } else {
-                /* 未分类报文体：二进制（NUL / 控制字符占比 >2%）跳过 */
-                if (!body_looks_binary(body, body_len))
-                    eval_param(&c, "body", 4, CMDI_SRC_BODY, body, body_len, false, false, 0);
-            }
-        }
-    }
+    if (m.body_follows && pos < len) http_scan_body_inspect(&c, req + pos, len - pos, &m);
 
     out->blocked = (out->score >= o.block_score) ? 1 : 0;
     out->warned = (out->score >= o.warn_score) ? 1 : 0;

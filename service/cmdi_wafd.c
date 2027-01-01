@@ -287,47 +287,60 @@ static const char *peer_str(const struct sockaddr_storage *ss, char *out, size_t
 }
 
 /* ==================== HTTP 报文解析辅助（头部/请求行解析复用 cmdi_http.h） ==================== */
+/* 在 [from, used) 中查找 CRLF，找到返回 1 并给出偏移，否则返回 0（需要更多数据） */
+static int crlf_find(const char *buf, size_t from, size_t used, size_t *at) {
+    for (size_t e = from; e + 1 < used; e++) {
+        if (buf[e] == '\r' && buf[e + 1] == '\n') { *at = e; return 1; }
+    }
+    return 0;
+}
+
+/* 解析 chunk 行首的十六进制长度（允许 ;ext 或空白截断）；非法或超 cap 返回 -1 */
+static int chunk_hex_parse(const char *buf, size_t p, size_t line_end, size_t cap, size_t *x_out) {
+    size_t x = 0;
+    int any = 0;
+    for (size_t i = p; i < line_end; i++) {
+        char c = buf[i];
+        if (c == ';' || c == ' ' || c == '\t') break;
+        int d;
+        if (c >= '0' && c <= '9') d = c - '0';
+        else if (c >= 'a' && c <= 'f') d = 10 + c - 'a';
+        else if (c >= 'A' && c <= 'F') d = 10 + c - 'A';
+        else return -1;
+        x = (x << 4) | (size_t)d;
+        any = 1;
+        if (x > cap) return -1;
+    }
+    if (!any) return -1;
+    *x_out = x;
+    return 0;
+}
+
+/* 末尾 chunk 后的 trailer 段：直到空行。完成返回 1 并回填 end_off，需要更多数据返回 0 */
+static int chunk_trailer_done(const char *buf, size_t q, size_t used, size_t *end_off) {
+    for (;;) {
+        if (q + 1 >= used) return 0;
+        if (buf[q] == '\r' && buf[q + 1] == '\n') { *end_off = q + 2; return 1; }
+        size_t t = 0;
+        if (!crlf_find(buf, q, used, &t)) return 0;
+        q = t + 2;
+    }
+}
+
 /* 检查 chunked 报文完整性；完整返回 1 并给出报文结束偏移与解码长度；需要更多数据返回 0；非法 -1 */
 static int chunked_scan(const char *buf, size_t start, size_t used, size_t cap,
                         size_t *end_off, char *dbuf, size_t *dlen_out) {
     size_t p = start, out = 0;
     for (;;) {
-        /* 找 chunk 行结束 */
-        size_t e = p;
-        while (e + 1 < used && !(buf[e] == '\r' && buf[e + 1] == '\n')) e++;
-        if (e + 1 >= used) return 0;
-        size_t line_end = e;
-        /* 解析十六进制长度（允许 ;ext） */
-        size_t x = 0; int any = 0;
-        for (size_t i = p; i < line_end; i++) {
-            char c = buf[i];
-            int d;
-            if (c >= '0' && c <= '9') d = c - '0';
-            else if (c >= 'a' && c <= 'f') d = 10 + c - 'a';
-            else if (c >= 'A' && c <= 'F') d = 10 + c - 'A';
-            else if (c == ';' || c == ' ' || c == '\t') break;
-            else return -1;
-            x = (x << 4) | (size_t)d;
-            any = 1;
-            if (x > cap) return -1;
-        }
-        if (!any) return -1;
-        size_t q = e + 2;
+        size_t line_end = 0;
+        if (!crlf_find(buf, p, used, &line_end)) return 0;
+        size_t x = 0;
+        if (chunk_hex_parse(buf, p, line_end, cap, &x) != 0) return -1;
+        size_t q = line_end + 2;
         if (x == 0) {
-            /* 末尾 chunk：可带 trailer，直到空行 */
-            for (;;) {
-                if (q + 1 >= used) return 0;
-                if (buf[q] == '\r' && buf[q + 1] == '\n') {
-                    *end_off = q + 2;
-                    *dlen_out = out;
-                    return 1;
-                }
-                /* 跳过一行 trailer */
-                size_t t = q;
-                while (t + 1 < used && !(buf[t] == '\r' && buf[t + 1] == '\n')) t++;
-                if (t + 1 >= used) return 0;
-                q = t + 2;
-            }
+            if (!chunk_trailer_done(buf, q, used, end_off)) return 0;
+            *dlen_out = out;
+            return 1;
         }
         if (x > cap || q + x + 2 > used) return 0;
         if (out + x > cap) return -1;
@@ -394,216 +407,285 @@ typedef struct {
     char  *resp;
 } WorkerBuf;
 
-static void handle_conn(int fd, WorkerBuf *wb, const char *client) {
-    char *buf = wb->buf;
-    size_t cap = wb->cap;
-    size_t used = 0;
+typedef struct {
+    int        fd;
+    WorkerBuf *wb;
+    const char *client;
+    char      *buf;
+    size_t     cap;
+} Conn;
 
-    /* macOS/BSD 上 accept() 会继承监听套接字的 O_NONBLOCK 标志：必须显式清掉，
-     * 否则 keep-alive 的阻塞读会立即 EAGAIN 被当成错误断开连接 */
+typedef struct {
+    int    chunked;
+    int    keepalive;
+    size_t clen;
+    char   method[16];
+    char   target[512];
+} ReqHead;
+
+typedef struct {
+    const char *ptr;
+    size_t      len;
+    size_t      raw_total;
+} ReqBody;
+
+/* 清掉 accept 继承的 O_NONBLOCK 并设置收发超时 */
+static void conn_prepare(int fd) {
     int fl = fcntl(fd, F_GETFL, 0);
     if (fl >= 0) (void)fcntl(fd, F_SETFL, fl & ~O_NONBLOCK);
-
     struct timeval tv;
     tv.tv_sec = (time_t)(g_cfg.timeout_ms / 1000u);
     tv.tv_usec = (suseconds_t)((g_cfg.timeout_ms % 1000u) * 1000u);
     (void)setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
     (void)setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+}
 
+/* 追加读一次数据并补 NUL；返回 1 成功、0 EOF/错误 */
+static int conn_recv_more(int fd, char *buf, size_t cap, size_t *used) {
     for (;;) {
-        /* 1) 读满头部 */
-        size_t hend = 0;
-        while (!cmdi_http_head_end(buf, used, &hend)) {
-            if (used >= WAFD_HDR_MAX) {
-                reject(fd, 431, "header_too_large", 0);
-                return;
-            }
-            ssize_t r = recv(fd, buf + used, cap - 1 - used, 0);
-            if (r < 0) {
-                if (errno == EINTR) continue;
-                return; /* 超时/错误：直接关闭 */
-            }
-            if (r == 0) return;
-            used += (size_t)r;
-            buf[used] = '\0';
+        ssize_t r = recv(fd, buf + *used, cap - 1 - *used, 0);
+        if (r < 0) {
+            if (errno == EINTR) continue;
+            return 0;
         }
-        if (used > WAFD_HDR_MAX && hend > WAFD_HDR_MAX) {
-            reject(fd, 431, "header_too_large", 0);
-            return;
-        }
+        if (r == 0) return 0;
+        *used += (size_t)r;
+        buf[*used] = '\0';
+        return 1;
+    }
+}
 
-        /* 2) 解析头部元数据 */
-        const char *v = NULL; size_t vl = 0;
-        int chunked = 0, keepalive = 1;
-        size_t clen = 0;
-        if (cmdi_http_header(buf, hend, "transfer-encoding", &v, &vl) &&
-            vl >= 7 && strncasecmp(v + vl - 7, "chunked", 7) == 0)
-            chunked = 1;
-        if (!chunked && cmdi_http_header(buf, hend, "content-length", &v, &vl)) {
-            if (!cmdi_http_content_length(v, vl, &clen)) {
-                reject(fd, 400, "bad_content_length", 0);
-                return;
-            }
+/* 读满请求头；成功返回 0，超限/对端关闭/错误返回 -1（431 已由本函数发送） */
+static int conn_read_head(Conn *c, size_t *used, size_t *hend) {
+    while (!cmdi_http_head_end(c->buf, *used, hend)) {
+        if (*used >= WAFD_HDR_MAX) {
+            reject(c->fd, 431, "header_too_large", 0);
+            return -1;
         }
-        if (cmdi_http_header(buf, hend, "connection", &v, &vl)) {
-            if (vl >= 5 && strncasecmp(v, "close", 5) == 0) keepalive = 0;
-        }
-        const char *mp = NULL, *tp = NULL;
-        size_t ml = 0, tl = 0;
-        char method[16], target[512];
-        if (!cmdi_http_request_line(buf, hend, &mp, &ml, &tp, &tl) ||
-            (tl >= 5 && memcmp(tp, "HTTP/", 5) == 0)) {
-            reject(fd, 400, "bad_request_line", 0);
-            return;
-        }
-        size_t mn = ml < sizeof method - 1 ? ml : sizeof method - 1;
-        memcpy(method, mp, mn);
-        method[mn] = '\0';
-        size_t tn = tl < sizeof target - 1 ? tl : sizeof target - 1;
-        memcpy(target, tp, tn);
-        target[tn] = '\0';
+        if (!conn_recv_more(c->fd, c->buf, c->cap, used)) return -1;
+    }
+    if (*used > WAFD_HDR_MAX && *hend > WAFD_HDR_MAX) {
+        reject(c->fd, 431, "header_too_large", 0);
+        return -1;
+    }
+    return 0;
+}
 
-        /* 3) 读满报文体并按需去分块 */
-        const char *req_ptr = buf;
-        size_t req_len = 0;
-        size_t raw_total = hend;
-        if (chunked) {
-            for (;;) {
-                size_t end_off = 0, dlen = 0;
-                int rc = chunked_scan(buf, hend, used, cap - hend, &end_off, wb->dbuf + hend, &dlen);
-                if (rc == 1) {
-                    /* 组装“头部 + 去分块体”逻辑请求 */
-                    memcpy(wb->dbuf, buf, hend);
-                    req_len = hend + dlen;
-                    raw_total = end_off;
-                    break;
-                }
-                if (rc < 0) {
-                    reject(fd, 400, "bad_chunked", 0);
-                    return;
-                }
-                if (used >= cap - 1) {
-                    reject(fd, 413, "payload_too_large", 0);
-                    return;
-                }
-                ssize_t r = recv(fd, buf + used, cap - 1 - used, 0);
-                if (r < 0) { if (errno == EINTR) continue; return; }
-                if (r == 0) return;
-                used += (size_t)r;
-                buf[used] = '\0';
-            }
-            req_ptr = wb->dbuf;
-        } else {
-            if (clen > cap - hend - 1) {
-                reject(fd, 413, "payload_too_large", 0);
-                return;
-            }
-            raw_total = hend + clen;
-            while (used < raw_total) {
-                ssize_t r = recv(fd, buf + used, cap - 1 - used, 0);
-                if (r < 0) { if (errno == EINTR) continue; return; }
-                if (r == 0) return;
-                used += (size_t)r;
-            }
-            req_len = raw_total;
-        }
+static int head_has_chunked(const char *buf, size_t hend) {
+    const char *v = NULL;
+    size_t vl = 0;
+    return cmdi_http_header(buf, hend, "transfer-encoding", &v, &vl) &&
+           vl >= 7 && strncasecmp(v + vl - 7, "chunked", 7) == 0;
+}
 
-        /* 4) 检测（读锁保护规则集热切换） */
-        cmdi_http_result_t res;
-        cmdi_http_opts_t opt;
-        cmdi_http_opts_default(&opt);
-        opt.max_body = g_cfg.max_body;
-        opt.warn_score = (uint16_t)g_cfg.warn_score;
-        opt.block_score = (uint16_t)g_cfg.block_score;
-        uint64_t t0 = now_ns();
+static void copy_clamped(char *dst, size_t cap, const char *src, size_t slen) {
+    size_t n = slen < cap - 1 ? slen : cap - 1;
+    memcpy(dst, src, n);
+    dst[n] = '\0';
+}
+
+/* 解析头部元数据；失败时已发送 400 并返回 -1 */
+static int conn_parse_head(Conn *c, size_t hend, ReqHead *rh) {
+    rh->chunked = head_has_chunked(c->buf, hend);
+    rh->keepalive = 1;
+    rh->clen = 0;
+    const char *v = NULL;
+    size_t vl = 0;
+    if (!rh->chunked && cmdi_http_header(c->buf, hend, "content-length", &v, &vl)) {
+        if (!cmdi_http_content_length(v, vl, &rh->clen)) {
+            reject(c->fd, 400, "bad_content_length", 0);
+            return -1;
+        }
+    }
+    if (cmdi_http_header(c->buf, hend, "connection", &v, &vl) &&
+        vl >= 5 && strncasecmp(v, "close", 5) == 0)
+        rh->keepalive = 0;
+    const char *mp = NULL, *tp = NULL;
+    size_t ml = 0, tl = 0;
+    if (!cmdi_http_request_line(c->buf, hend, &mp, &ml, &tp, &tl) ||
+        (tl >= 5 && memcmp(tp, "HTTP/", 5) == 0)) {
+        reject(c->fd, 400, "bad_request_line", 0);
+        return -1;
+    }
+    copy_clamped(rh->method, sizeof rh->method, mp, ml);
+    copy_clamped(rh->target, sizeof rh->target, tp, tl);
+    return 0;
+}
+
+/* 读取并解码 chunked 体，成功后 rb->ptr 指向 wb->dbuf 中的“头部+去分块体” */
+static int conn_read_chunked(Conn *c, size_t hend, size_t *used, ReqBody *rb) {
+    for (;;) {
+        size_t end_off = 0, dlen = 0;
+        int rc = chunked_scan(c->buf, hend, *used, c->cap - hend, &end_off,
+                              c->wb->dbuf + hend, &dlen);
+        if (rc == 1) {
+            memcpy(c->wb->dbuf, c->buf, hend);
+            rb->ptr = c->wb->dbuf;
+            rb->len = hend + dlen;
+            rb->raw_total = end_off;
+            return 0;
+        }
+        if (rc < 0) {
+            reject(c->fd, 400, "bad_chunked", 0);
+            return -1;
+        }
+        if (*used >= c->cap - 1) {
+            reject(c->fd, 413, "payload_too_large", 0);
+            return -1;
+        }
+        if (!conn_recv_more(c->fd, c->buf, c->cap, used)) return -1;
+    }
+}
+
+/* 按 Content-Length 读满报文体 */
+static int conn_read_clen(Conn *c, const ReqHead *rh, size_t hend, size_t *used, ReqBody *rb) {
+    if (rh->clen > c->cap - hend - 1) {
+        reject(c->fd, 413, "payload_too_large", 0);
+        return -1;
+    }
+    size_t total = hend + rh->clen;
+    while (*used < total) {
+        if (!conn_recv_more(c->fd, c->buf, c->cap, used)) return -1;
+    }
+    rb->ptr = c->buf;
+    rb->len = total;
+    rb->raw_total = total;
+    return 0;
+}
+
+static int conn_read_body(Conn *c, const ReqHead *rh, size_t hend, size_t *used, ReqBody *rb) {
+    return rh->chunked ? conn_read_chunked(c, hend, used, rb)
+                       : conn_read_clen(c, rh, hend, used, rb);
+}
+
+/* 调用适配层检测并记录延迟/请求计数（读锁保护规则集热切换） */
+static void conn_inspect(const char *ptr, size_t len, cmdi_http_result_t *res,
+                         cmdi_status_t *st, uint64_t *dur) {
+    cmdi_http_opts_t opt;
+    cmdi_http_opts_default(&opt);
+    opt.max_body = g_cfg.max_body;
+    opt.warn_score = (uint16_t)g_cfg.warn_score;
+    opt.block_score = (uint16_t)g_cfg.block_score;
+    uint64_t t0 = now_ns();
+    pthread_rwlock_rdlock(&g_rules_lock);
+    *st = cmdi_http_inspect(g_rules, ptr, len, &opt, res);
+    pthread_rwlock_unlock(&g_rules_lock);
+    *dur = now_ns() - t0;
+    atomic_fetch_add(&m_requests, 1);
+    atomic_fetch_add(&m_dur_sum_ns, *dur);
+    metrics_bucket(*dur, m_buckets);
+}
+
+/* 本地管理端点（/metrics 与 /healthz 不转发后端）；命中返回 1 */
+static int conn_control(Conn *c, const ReqHead *rh, const cmdi_http_result_t *res, uint64_t dur) {
+    if (strcmp(rh->method, "GET") != 0) return 0;
+    if (strcmp(rh->target, "/metrics") != 0 && strcmp(rh->target, "/healthz") != 0) return 0;
+    char body[4096];
+    const char *ctype = "text/plain; version=0.0.4";
+    if (strcmp(rh->target, "/metrics") == 0) {
+        metrics_render(body, sizeof body);
+    } else {
+        ctype = "application/json";
+        cmdi_minfo_t mi;
         pthread_rwlock_rdlock(&g_rules_lock);
-        cmdi_status_t st = cmdi_http_inspect(g_rules, req_ptr, req_len, &opt, &res);
+        if (g_rules) (void)cmdi_ruleset_info(g_rules, &mi);
+        else memset(&mi, 0, sizeof mi);
         pthread_rwlock_unlock(&g_rules_lock);
-        uint64_t dur = now_ns() - t0;
+        snprintf(body, sizeof body,
+                 "{\"status\":\"ok\",\"version\":\"%s\",\"api\":%u,\"rules\":%u,"
+                 "\"blob_size\":%u,\"checksum\":\"0x%08x\"}\n",
+                 cmdi_version(), cmdi_api_version(), mi.rule_count, mi.blob_size, mi.checksum);
+    }
+    send_simple(c->fd, 200, ctype, body, NULL, res->score, rh->keepalive);
+    atomic_fetch_add(&m_status_2xx, 1);
+    log_line("request", c->client, rh->method, rh->target, 200, res, dur);
+    return 1;
+}
 
-        atomic_fetch_add(&m_requests, 1);
-        atomic_fetch_add(&m_dur_sum_ns, dur);
-        metrics_bucket(dur, m_buckets);
-        if (st != CMDI_OK) {
-            atomic_fetch_add(&m_errors_http, 1);
-            reject(fd, 400, "unparsable_request", keepalive);
-            log_line("request", client, method, target, 400, NULL, dur);
-            if (!keepalive) return;
-            size_t rest = used - raw_total;
-            if (rest) memmove(buf, buf + raw_total, rest);
-            used = rest;
-            continue;
-        }
-        if (res.warned) atomic_fetch_add(&m_warned, 1);
-        if (res.blocked) atomic_fetch_add(&m_blocked, 1);
+static void conn_block(Conn *c, const ReqHead *rh, const cmdi_http_result_t *res, uint64_t dur) {
+    char body[512];
+    snprintf(body, sizeof body,
+             "{\"error\":\"command_injection_blocked\",\"score\":%u,\"reason\":\"%s\","
+             "\"param\":\"%s\",\"cmd\":\"%s\"}\n",
+             (unsigned)res->score, res->top_reason ? res->top_reason : "",
+             res->top_param, res->top_cmd);
+    send_simple(c->fd, 403, "application/json", body, "block", res->score, 0);
+    atomic_fetch_add(&m_status_4xx, 1);
+    log_line("request", c->client, rh->method, rh->target, 403, res, dur);
+}
 
-        /* 5) 本地管理端点（/metrics 与 /healthz 不转发后端） */
-        if (strcmp(method, "GET") == 0 && (strcmp(target, "/metrics") == 0 || strcmp(target, "/healthz") == 0)) {
-            char body[4096];
-            const char *ctype = "text/plain; version=0.0.4";
-            if (strcmp(target, "/metrics") == 0) {
-                metrics_render(body, sizeof body);
-            } else {
-                ctype = "application/json";
-                cmdi_minfo_t mi;
-                pthread_rwlock_rdlock(&g_rules_lock);
-                if (g_rules) (void)cmdi_ruleset_info(g_rules, &mi);
-                else memset(&mi, 0, sizeof mi);
-                pthread_rwlock_unlock(&g_rules_lock);
-                snprintf(body, sizeof body,
-                         "{\"status\":\"ok\",\"version\":\"%s\",\"api\":%u,\"rules\":%u,"
-                         "\"blob_size\":%u,\"checksum\":\"0x%08x\"}\n",
-                         cmdi_version(), cmdi_api_version(), mi.rule_count, mi.blob_size, mi.checksum);
-            }
-            send_simple(fd, 200, ctype, body, NULL, res.score, keepalive);
-            atomic_fetch_add(&m_status_2xx, 1);
-            log_line("request", client, method, target, 200, &res, dur);
-            if (!keepalive) return;
-            size_t rest = used - raw_total;
-            if (rest) memmove(buf, buf + raw_total, rest);
-            used = rest;
-            continue;
-        }
+static void conn_forward(Conn *c, const ReqHead *rh, const ReqBody *rb,
+                         const cmdi_http_result_t *res, uint64_t dur) {
+    size_t rlen = 0;
+    if (backend_request(rb->ptr, rb->len, c->wb->resp, &rlen) != 0) {
+        send_simple(c->fd, 502, "application/json", "{\"error\":\"backend_unavailable\"}",
+                    NULL, res->score, 0);
+        atomic_fetch_add(&m_status_5xx, 1);
+        log_line("request", c->client, rh->method, rh->target, 502, res, dur);
+        return;
+    }
+    (void)send_all(c->fd, c->wb->resp, rlen);
+    atomic_fetch_add(&m_status_2xx, 1);
+    log_line("request", c->client, rh->method, rh->target, 200, res, dur);
+}
 
-        /* 6) 拦截决策 */
-        if (res.blocked) {
-            char body[512];
-            snprintf(body, sizeof body,
-                     "{\"error\":\"command_injection_blocked\",\"score\":%u,\"reason\":\"%s\","
-                     "\"param\":\"%s\",\"cmd\":\"%s\"}\n",
-                     (unsigned)res.score, res.top_reason ? res.top_reason : "",
-                     res.top_param, res.top_cmd);
-            send_simple(fd, 403, "application/json", body, "block", res.score, 0);
-            atomic_fetch_add(&m_status_4xx, 1);
-            log_line("request", client, method, target, 403, &res, dur);
-            return; /* 拦截后关闭连接 */
-        }
+static void conn_pass_local(Conn *c, const ReqHead *rh, const cmdi_http_result_t *res, uint64_t dur) {
+    char body[256];
+    snprintf(body, sizeof body, "{\"ok\":true,\"score\":%u}\n", (unsigned)res->score);
+    send_simple(c->fd, 200, "application/json", body, res->warned ? "warn" : NULL,
+                res->score, rh->keepalive);
+    atomic_fetch_add(&m_status_2xx, 1);
+    log_line("request", c->client, rh->method, rh->target, 200, res, dur);
+}
 
-        /* 7) 转发或本地放行 */
-        if (g_cfg.has_backend) {
-            size_t rlen = 0;
-            if (backend_request(req_ptr, req_len, wb->resp, &rlen) != 0) {
-                send_simple(fd, 502, "application/json", "{\"error\":\"backend_unavailable\"}", NULL, res.score, 0);
-                atomic_fetch_add(&m_status_5xx, 1);
-                log_line("request", client, method, target, 502, &res, dur);
-                return;
-            }
-            (void)send_all(fd, wb->resp, rlen);
-            atomic_fetch_add(&m_status_2xx, 1);
-            log_line("request", client, method, target, 200, &res, dur);
-            return; /* 后端响应后关闭（参考实现，简化 keep-alive） */
-        } else {
-            char body[256];
-            snprintf(body, sizeof body, "{\"ok\":true,\"score\":%u}\n", (unsigned)res.score);
-            send_simple(fd, 200, "application/json", body, res.warned ? "warn" : NULL, res.score, keepalive);
-            atomic_fetch_add(&m_status_2xx, 1);
-            log_line("request", client, method, target, 200, &res, dur);
-            if (!keepalive) return;
-            size_t rest = used - raw_total;
-            if (rest) memmove(buf, buf + raw_total, rest);
-            used = rest;
-            continue;
-        }
+/* 单请求决策分发；返回 1 表示保持连接继续处理下一请求，0 表示关闭连接 */
+static int conn_dispatch(Conn *c, const ReqHead *rh, const ReqBody *rb,
+                         const cmdi_http_result_t *res, cmdi_status_t st, uint64_t dur) {
+    if (st != CMDI_OK) {
+        atomic_fetch_add(&m_errors_http, 1);
+        reject(c->fd, 400, "unparsable_request", rh->keepalive);
+        log_line("request", c->client, rh->method, rh->target, 400, NULL, dur);
+        return rh->keepalive;
+    }
+    if (res->warned) atomic_fetch_add(&m_warned, 1);
+    if (res->blocked) atomic_fetch_add(&m_blocked, 1);
+    if (conn_control(c, rh, res, dur)) return rh->keepalive;
+    if (res->blocked) {
+        conn_block(c, rh, res, dur);
+        return 0;
+    }
+    if (g_cfg.has_backend) {
+        conn_forward(c, rh, rb, res, dur);
+        return 0;
+    }
+    conn_pass_local(c, rh, res, dur);
+    return rh->keepalive;
+}
+
+/* 把缓冲区中已消费的 raw_total 字节移除，保留粘包的下一个请求 */
+static void conn_next_request(char *buf, size_t *used, size_t raw_total) {
+    size_t rest = *used - raw_total;
+    if (rest) memmove(buf, buf + raw_total, rest);
+    *used = rest;
+}
+
+static void handle_conn(int fd, WorkerBuf *wb, const char *client) {
+    Conn c = { fd, wb, client, wb->buf, wb->cap };
+    size_t used = 0;
+    conn_prepare(fd);
+    for (;;) {
+        size_t hend = 0;
+        if (conn_read_head(&c, &used, &hend) != 0) return;
+        ReqHead rh;
+        if (conn_parse_head(&c, hend, &rh) != 0) return;
+        ReqBody rb;
+        if (conn_read_body(&c, &rh, hend, &used, &rb) != 0) return;
+        cmdi_http_result_t res;
+        cmdi_status_t st;
+        uint64_t dur = 0;
+        conn_inspect(rb.ptr, rb.len, &res, &st, &dur);
+        if (!conn_dispatch(&c, &rh, &rb, &res, st, dur)) return;
+        conn_next_request(c.buf, &used, rb.raw_total);
     }
 }
 
@@ -717,7 +799,40 @@ static void usage(const char *p) {
         p, (unsigned)CMDI_HTTP_BODY_MAX_DEF, (unsigned)WAFD_DEFAULT_WORKERS);
 }
 
-int main(int argc, char **argv) {
+enum {
+    OPT_R = 0, OPT_L, OPT_B, OPT_MAXBODY, OPT_WARN, OPT_BLOCK,
+    OPT_WORKERS, OPT_TIMEOUT, OPT_LOG, OPT_QUIET
+};
+static const char *const OPT_NAMES[] = {
+    "-r", "-l", "-b", "--max-body", "--warn", "--block",
+    "--workers", "--timeout", "--log", "--quiet"
+};
+
+static int opt_lookup(const char *a) {
+    for (size_t i = 0; i < sizeof OPT_NAMES / sizeof OPT_NAMES[0]; i++) {
+        if (strcmp(a, OPT_NAMES[i]) == 0) return (int)i;
+    }
+    return -1;
+}
+
+static void opt_apply(int id, const char *val) {
+    switch (id) {
+    case OPT_R: g_cfg.rules_path = val; break;
+    case OPT_L: snprintf(g_cfg.listen_addr, sizeof g_cfg.listen_addr, "%s", val); break;
+    case OPT_B:
+        snprintf(g_cfg.backend_addr, sizeof g_cfg.backend_addr, "%s", val);
+        g_cfg.has_backend = 1;
+        break;
+    case OPT_MAXBODY: g_cfg.max_body = (uint32_t)strtoul(val, NULL, 10); break;
+    case OPT_WARN: g_cfg.warn_score = (uint32_t)strtoul(val, NULL, 10); break;
+    case OPT_BLOCK: g_cfg.block_score = (uint32_t)strtoul(val, NULL, 10); break;
+    case OPT_WORKERS: g_cfg.workers = (uint32_t)strtoul(val, NULL, 10); break;
+    case OPT_TIMEOUT: g_cfg.timeout_ms = (uint32_t)strtoul(val, NULL, 10); break;
+    default: g_cfg.log_path = val; break; /* OPT_LOG */
+    }
+}
+
+static int wafd_parse_args(int argc, char **argv) {
     memset(&g_cfg, 0, sizeof g_cfg);
     g_cfg.max_body = CMDI_HTTP_BODY_MAX_DEF;
     g_cfg.warn_score = 40;
@@ -725,39 +840,42 @@ int main(int argc, char **argv) {
     g_cfg.workers = WAFD_DEFAULT_WORKERS;
     g_cfg.timeout_ms = 5000;
     snprintf(g_cfg.listen_addr, sizeof g_cfg.listen_addr, "127.0.0.1:8080");
-
     for (int i = 1; i < argc; i++) {
-        const char *a = argv[i];
-        if (strcmp(a, "-r") == 0 && i + 1 < argc) g_cfg.rules_path = argv[++i];
-        else if (strcmp(a, "-l") == 0 && i + 1 < argc) snprintf(g_cfg.listen_addr, sizeof g_cfg.listen_addr, "%s", argv[++i]);
-        else if (strcmp(a, "-b") == 0 && i + 1 < argc) { snprintf(g_cfg.backend_addr, sizeof g_cfg.backend_addr, "%s", argv[++i]); g_cfg.has_backend = 1; }
-        else if (strcmp(a, "--max-body") == 0 && i + 1 < argc) g_cfg.max_body = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(a, "--warn") == 0 && i + 1 < argc) g_cfg.warn_score = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(a, "--block") == 0 && i + 1 < argc) g_cfg.block_score = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(a, "--workers") == 0 && i + 1 < argc) g_cfg.workers = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(a, "--timeout") == 0 && i + 1 < argc) g_cfg.timeout_ms = (uint32_t)strtoul(argv[++i], NULL, 10);
-        else if (strcmp(a, "--log") == 0 && i + 1 < argc) g_cfg.log_path = argv[++i];
-        else if (strcmp(a, "--quiet") == 0) g_cfg.quiet = 1;
-        else { usage(argv[0]); return 2; }
+        int id = opt_lookup(argv[i]);
+        if (id == OPT_QUIET) { g_cfg.quiet = 1; continue; }
+        if (id < 0 || i + 1 >= argc) return -1;
+        opt_apply(id, argv[++i]);
     }
-    if (!g_cfg.rules_path) { usage(argv[0]); return 2; }
+    if (!g_cfg.rules_path) return -1;
     if (g_cfg.workers == 0) g_cfg.workers = 1;
     if (g_cfg.workers > 256) g_cfg.workers = 256;
     if (g_cfg.max_body > 4u * 1024u * 1024u) g_cfg.max_body = 4u * 1024u * 1024u;
     if (g_cfg.timeout_ms == 0) g_cfg.timeout_ms = 5000;
+    return 0;
+}
 
+static int wafd_load_rules(void) {
     cmdi_status_t st = cmdi_ruleset_load_file(g_cfg.rules_path, &g_rules);
     if (st != CMDI_OK) {
         fprintf(stderr, "failed to load rules '%s': %s\n", g_cfg.rules_path, cmdi_status_str(st));
-        return 1;
+        return -1;
     }
-    if (g_cfg.quiet) g_log = NULL;
-    else if (g_cfg.log_path) {
-        g_log = fopen(g_cfg.log_path, "a");
-        if (!g_log) { fprintf(stderr, "cannot open log %s: %s\n", g_cfg.log_path, strerror(errno)); return 1; }
-    } else g_log = stdout;
+    return 0;
+}
 
-    if (pipe(g_sig_pipe) != 0) { perror("pipe"); return 1; }
+static int wafd_open_log(void) {
+    if (g_cfg.quiet) { g_log = NULL; return 0; }
+    if (!g_cfg.log_path) { g_log = stdout; return 0; }
+    g_log = fopen(g_cfg.log_path, "a");
+    if (!g_log) {
+        fprintf(stderr, "cannot open log %s: %s\n", g_cfg.log_path, strerror(errno));
+        return -1;
+    }
+    return 0;
+}
+
+static int wafd_setup_signals(void) {
+    if (pipe(g_sig_pipe) != 0) { perror("pipe"); return -1; }
     /* 读写两端都必须非阻塞：读端阻塞会在处理完信号后卡死主循环 */
     (void)fcntl(g_sig_pipe[0], F_SETFL, O_NONBLOCK);
     (void)fcntl(g_sig_pipe[1], F_SETFL, O_NONBLOCK);
@@ -769,14 +887,12 @@ int main(int argc, char **argv) {
     (void)sigaction(SIGINT, &sa, NULL);
     (void)sigaction(SIGTERM, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
-
     pthread_mutex_init(&g_q.mu, NULL);
     pthread_cond_init(&g_q.cv, NULL);
-    int lfd = listen_open(g_cfg.listen_addr);
-    if (lfd < 0) { fprintf(stderr, "cannot listen on %s\n", g_cfg.listen_addr); return 1; }
+    return 0;
+}
 
-    pthread_t *th = (pthread_t *)calloc(g_cfg.workers, sizeof(pthread_t));
-    if (!th) return 1;
+static void wafd_spawn_workers(pthread_t *th) {
     for (uint32_t i = 0; i < g_cfg.workers; i++) {
         if (pthread_create(&th[i], NULL, worker_main, NULL) != 0) {
             fprintf(stderr, "pthread_create failed\n");
@@ -784,17 +900,40 @@ int main(int argc, char **argv) {
             break;
         }
     }
-    if (g_log) {
-        cmdi_minfo_t mi;
-        (void)cmdi_ruleset_info(g_rules, &mi);
-        fprintf(g_log, "{\"ts\":%llu,\"ev\":\"started\",\"version\":\"%s\",\"listen\":\"%s\","
-                "\"backend\":\"%s\",\"rules\":%u,\"checksum\":\"0x%08x\",\"workers\":%u}\n",
-                (unsigned long long)now_unix_ms(), cmdi_version(), g_cfg.listen_addr,
-                g_cfg.has_backend ? g_cfg.backend_addr : "-", mi.rule_count, mi.checksum,
-                (unsigned)g_cfg.workers);
-        fflush(g_log);
-    }
+}
 
+static void wafd_log_started(void) {
+    if (!g_log) return;
+    cmdi_minfo_t mi;
+    (void)cmdi_ruleset_info(g_rules, &mi);
+    fprintf(g_log, "{\"ts\":%llu,\"ev\":\"started\",\"version\":\"%s\",\"listen\":\"%s\","
+            "\"backend\":\"%s\",\"rules\":%u,\"checksum\":\"0x%08x\",\"workers\":%u}\n",
+            (unsigned long long)now_unix_ms(), cmdi_version(), g_cfg.listen_addr,
+            g_cfg.has_backend ? g_cfg.backend_addr : "-", mi.rule_count, mi.checksum,
+            (unsigned)g_cfg.workers);
+    fflush(g_log);
+}
+
+static void wafd_handle_signals(void) {
+    unsigned char c;
+    while (read(g_sig_pipe[0], &c, 1) == 1) {
+        if (c == 'H') (void)reload_rules();
+        else atomic_store(&g_stop, 1);
+    }
+}
+
+static void wafd_accept_all(int lfd) {
+    for (;;) {
+        int cfd = accept(lfd, NULL, NULL);
+        if (cfd < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        queue_push(cfd);
+    }
+}
+
+static void wafd_serve(int lfd) {
     struct pollfd pfds[2];
     pfds[0].fd = lfd; pfds[0].events = POLLIN;
     pfds[1].fd = g_sig_pipe[0]; pfds[1].events = POLLIN;
@@ -804,25 +943,12 @@ int main(int argc, char **argv) {
             if (errno == EINTR) continue;
             break;
         }
-        if (pfds[1].revents & POLLIN) {
-            unsigned char c;
-            while (read(g_sig_pipe[0], &c, 1) == 1) {
-                if (c == 'H') (void)reload_rules();
-                else atomic_store(&g_stop, 1);
-            }
-        }
-        if (pfds[0].revents & POLLIN) {
-            for (;;) {
-                int cfd = accept(lfd, NULL, NULL);
-                if (cfd < 0) {
-                    if (errno == EINTR) continue;
-                    break;
-                }
-                queue_push(cfd);
-            }
-        }
+        if (pfds[1].revents & POLLIN) wafd_handle_signals();
+        if (pfds[0].revents & POLLIN) wafd_accept_all(lfd);
     }
-    close(lfd);
+}
+
+static void wafd_shutdown(pthread_t *th) {
     atomic_store(&g_stop, 1);
     pthread_mutex_lock(&g_q.mu);
     pthread_cond_broadcast(&g_q.cv);
@@ -852,6 +978,23 @@ int main(int argc, char **argv) {
     }
     if (g_rules) cmdi_ruleset_free(g_rules);
     for (size_t i = 0; i < g_old_rule_cnt; i++) cmdi_ruleset_free(g_old_rules[i]);
-    close(g_sig_pipe[0]); close(g_sig_pipe[1]);
+    close(g_sig_pipe[0]);
+    close(g_sig_pipe[1]);
+}
+
+int main(int argc, char **argv) {
+    if (wafd_parse_args(argc, argv) != 0) { usage(argv[0]); return 2; }
+    if (wafd_load_rules() != 0) return 1;
+    if (wafd_open_log() != 0) return 1;
+    if (wafd_setup_signals() != 0) return 1;
+    int lfd = listen_open(g_cfg.listen_addr);
+    if (lfd < 0) { fprintf(stderr, "cannot listen on %s\n", g_cfg.listen_addr); return 1; }
+    pthread_t *th = (pthread_t *)calloc(g_cfg.workers, sizeof(pthread_t));
+    if (!th) return 1;
+    wafd_spawn_workers(th);
+    wafd_log_started();
+    wafd_serve(lfd);
+    close(lfd);
+    wafd_shutdown(th);
     return 0;
 }

@@ -14,8 +14,8 @@ extern "C" {
 # define CMDI_API
 #endif
 
-#define CMDI_VERSION_STRING          "4.0.0"
-#define CMDI_API_VERSION             5u
+#define CMDI_VERSION_STRING          "4.1.0"
+#define CMDI_API_VERSION             6u
 
 #define CMDI_SYN_KEYWORD      (1u << 0)
 #define CMDI_SYN_ASSIGN       (1u << 1)
@@ -51,6 +51,7 @@ typedef struct {
 typedef struct {
     uint32_t rule_count;
     uint32_t table_size;
+    uint32_t disabled_count;
 } cmdi_minfo_t;
 
 CMDI_API void cmdi_eval(const char *input, size_t len, cmdi_result_t *out);

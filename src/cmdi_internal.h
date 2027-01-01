@@ -73,6 +73,9 @@ extern const CmdiRule cmdi_rules_table[];
 extern const uint32_t cmdi_rules_count;
 extern const CmdiConfig cmdi_cfg;
 
+extern const char *const cmdi_disabled_rules[];
+extern const uint32_t cmdi_disabled_count;
+
 const CmdiRule *cmdi_rule_lookup(const char *name, size_t len);
 
 #endif

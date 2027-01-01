@@ -169,7 +169,8 @@ static int run_info(void) {
     memset(&mi, 0, sizeof mi);
     cmdi_info(&mi);
     printf("engine=%s api=%u\n", cmdi_version(), cmdi_api_version());
-    printf("rules=%u (compiled-in, no external ruleset file)\n", mi.rule_count);
+    printf("rules=%u disabled=%u (compiled-in; toggle via cmdi_disabled_rules in src/cmdi_rules_data.c)\n",
+           mi.rule_count, mi.disabled_count);
     printf("table_size=%u bytes (%.2f KiB)\n", mi.table_size, mi.table_size / 1024.0);
     return 0;
 }

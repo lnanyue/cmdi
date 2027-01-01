@@ -116,8 +116,8 @@ static int run_showcase(bool color) {
     cmdi_minfo_t mi;
     memset(&mi, 0, sizeof mi);
     cmdi_info(&mi);
-    printf("cmdi demo | engine %s | api %u | rules %u (compiled-in)\n\n",
-           cmdi_version(), cmdi_api_version(), mi.rule_count);
+    printf("cmdi demo | engine %s | api %u | rules %u (disabled %u)\n\n",
+           cmdi_version(), cmdi_api_version(), mi.rule_count, mi.disabled_count);
     const size_t total = sizeof SHOWCASE / sizeof SHOWCASE[0];
     enum { REPS = 64 };
     size_t pass = 0;

@@ -5,6 +5,15 @@
 #define RW(n, b, c, ...) \
     { (n), (uint8_t)(sizeof(n) - 1), (uint8_t)(b), (uint8_t)(c), { __VA_ARGS__ } }
 
+/* ==================== 启用/禁用开关 ==================== */
+/* 把要禁用的命令名加入此表（小写全名精确匹配），重新编译生效；
+ * 被禁用的命令不再按已收录规则计分（基础分/邻接链/参数档位全部失效），
+ * 仍落入“未知命令”逻辑：仅在已执行上下文 + 敏感实参证据时给低分。 */
+const char *const cmdi_disabled_rules[] = {
+};
+const uint32_t cmdi_disabled_count =
+    (uint32_t)(sizeof(cmdi_disabled_rules) / sizeof(cmdi_disabled_rules[0]));
+
 const CmdiRule cmdi_rules_table[] = {
     RW("%comspec%", 75, CAT_EXEC_INTERP, [ARG_OPT_EXEC] = 2, [ARG_VAR_EXP] = 1),
     RW(".", 25, CAT_ENV, [ARG_PATH_SYS] = 3, [ARG_VAR_EXP] = 1),

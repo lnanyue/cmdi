@@ -209,3 +209,10 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 
 - `CONTRIBUTING.md`：开发环境、常用命令、规则即代码修改流程（字典序/指标基线/自测用例）、代码约定（零警告、CCN≤16、热路径零 malloc、注释精简）、conventional commits 与 CI 门禁要求。
 - `SECURITY.md`：私密报告渠道（GitHub Security Advisories）、7/30 天响应承诺、支持版本、范围划分（引擎 vs 调用方）、现有 fuzz/门禁缓解说明。
+
+## 22. V4.1.0 规则启用/禁用开关（2027-01-01）
+
+- **机制**：`src/cmdi_rules_data.c` 顶部 `cmdi_disabled_rules[]` 编译期开关（小写全名精确匹配）；`cmdi_rule_lookup()` 命中后先查禁用表，禁用即返回 NULL。
+- **语义**：禁用命令不按已收录规则计分（基础分/邻接链/参数档位失效），落入"未知命令"逻辑（已执行上下文 + 敏感实参 → `20 + weight_lut`，孤立敏感实参 → `weight_lut*5/8`），防止"禁用一条规则 → 高危 payload 变 0 分"。
+- **接口**：`cmdi_minfo_t` 增加 `disabled_count`（API 5 → 6，版本 4.1.0）；CLI `--info`、demo 头部显示禁用数。
+- **验证**：禁用 `wget` 实测 `wget http://x -O /tmp/x` 从 `SEMANTIC_DOWNLOAD_LAND 110/BLOCK` 降为 `UNKNOWN_CMD_STANDALONE_ARG 28/LOW`；恢复空表后 `make eval`/`make gate` 全过（TPR 170/170、FPR 0/122、adv 35/35、hard 0/90、~464 ns/eval）；`make test`/`make all` 零警告。

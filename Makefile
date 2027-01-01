@@ -6,8 +6,8 @@ PREFIX  ?= /usr/local
 DESTDIR ?=
 UNAME_S := $(shell uname -s)
 
-VERSION := 4.0.0
-API_VER := 5
+VERSION := 4.1.0
+API_VER := 6
 
 BUILD    := build
 CORPUS   := corpus/corpus.tsv

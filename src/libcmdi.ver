@@ -1,6 +1,9 @@
 LIBCMDI {
   global:
+    cmdi_check;
     cmdi_eval;
+    cmdi_stats;
+    cmdi_stats_reset;
     cmdi_info;
     cmdi_level_name;
     cmdi_version;

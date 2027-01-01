@@ -31,7 +31,7 @@ jobs:
       - name: Corpus eval (TPR/FPR/adv/hard)
         run: make eval
 
-      - name: Exported symbols (exactly 5)
+      - name: Exported symbols (exactly 8)
         run: make exports
 
       - name: CMake build + ctest

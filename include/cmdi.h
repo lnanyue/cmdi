@@ -54,7 +54,18 @@ typedef struct {
     uint32_t disabled_count;
 } cmdi_minfo_t;
 
+CMDI_API int cmdi_check(const char *input, size_t len);
+
 CMDI_API void cmdi_eval(const char *input, size_t len, cmdi_result_t *out);
+
+typedef struct {
+    uint64_t evals;
+    uint64_t levels[5];
+    uint64_t obfuscated;
+} cmdi_stats_t;
+
+CMDI_API void cmdi_stats(cmdi_stats_t *out);
+CMDI_API void cmdi_stats_reset(void);
 
 CMDI_API void cmdi_info(cmdi_minfo_t *out);
 

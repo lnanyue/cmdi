@@ -1,5 +1,6 @@
 #include <ctype.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -9,6 +10,10 @@
 #define SCORE_MEDIUM 60
 #define SCORE_HIGH   100
 #define SCORE_CRIT   150
+
+static _Atomic uint64_t g_evals;
+static _Atomic uint64_t g_levels[5];
+static _Atomic uint64_t g_obfuscated;
 
 static void eval_stream(const char *s, size_t len,
                         cmdi_result_t *out, int depth, bool force_escaped, int decode_depth);
@@ -1121,6 +1126,30 @@ void cmdi_eval(const char *input, size_t len, cmdi_result_t *out) {
     eval_stream(input, len, out, 0, false, 0);
     if (out->score < SCORE_HIGH && scan_has_escapement(input, len))
         eval_quote_breakout(input, len, out);
+    atomic_fetch_add_explicit(&g_evals, 1, memory_order_relaxed);
+    unsigned lvl = (unsigned)out->level;
+    if (lvl <= 4) atomic_fetch_add_explicit(&g_levels[lvl], 1, memory_order_relaxed);
+    if (out->obfusc) atomic_fetch_add_explicit(&g_obfuscated, 1, memory_order_relaxed);
+}
+
+int cmdi_check(const char *input, size_t len) {
+    cmdi_result_t r;
+    cmdi_eval(input, len, &r);
+    return (int)r.level;
+}
+
+void cmdi_stats(cmdi_stats_t *out) {
+    if (!out) return;
+    out->evals = atomic_load_explicit(&g_evals, memory_order_relaxed);
+    for (unsigned i = 0; i < 5; i++)
+        out->levels[i] = atomic_load_explicit(&g_levels[i], memory_order_relaxed);
+    out->obfuscated = atomic_load_explicit(&g_obfuscated, memory_order_relaxed);
+}
+
+void cmdi_stats_reset(void) {
+    atomic_store_explicit(&g_evals, 0, memory_order_relaxed);
+    for (unsigned i = 0; i < 5; i++) atomic_store_explicit(&g_levels[i], 0, memory_order_relaxed);
+    atomic_store_explicit(&g_obfuscated, 0, memory_order_relaxed);
 }
 
 const char *cmdi_level_name(cmdi_level_t level) {

@@ -115,9 +115,9 @@ gate:
 # ---- 导出符号检查：共享库仅 5 个 cmdi_* 公共符号 ----
 exports:
 ifeq ($(UNAME_S),Darwin)
-	nm -gU $(SHARED_LIB) | awk '$$3 ~ /^_cmdi_/ { n++ } END { if (n != 5) { print "exported cmdi_*: " n; exit 1 } }'
+	nm -gU $(SHARED_LIB) | awk '$$3 ~ /^_cmdi_/ { n++ } END { if (n != 8) { print "exported cmdi_*: " n; exit 1 } }'
 else
-	nm -D --defined-only $(SHARED_LIB) | awk '$$3 ~ /^cmdi_/ { n++ } END { if (n != 5) { print "exported cmdi_*: " n; exit 1 } }'
+	nm -D --defined-only $(SHARED_LIB) | awk '$$3 ~ /^cmdi_/ { n++ } END { if (n != 8) { print "exported cmdi_*: " n; exit 1 } }'
 endif
 
 # ---- 覆盖率引导模糊测试（libFuzzer + ASan/UBSan；需要 clang，Apple clang 无 libFuzzer） ----

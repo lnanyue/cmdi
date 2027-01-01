@@ -3,9 +3,6 @@
 
 #include <cmdi.h>
 
-#define WARN_SCORE  60u
-#define BLOCK_SCORE 100u
-
 int main(void) {
     cmdi_minfo_t mi;
     cmdi_info(&mi);
@@ -21,12 +18,16 @@ int main(void) {
     };
     for (size_t i = 0; i < sizeof samples / sizeof samples[0]; i++) {
         const char *s = samples[i];
-        cmdi_result_t r;
-        cmdi_eval(s, strlen(s), &r);
-        const char *verdict = (r.score >= BLOCK_SCORE) ? "BLOCK" :
-                              (r.score >= WARN_SCORE)  ? "WARN" : "ALLOW";
-        printf("%-5s %-8s score=%u | %s\n",
-               verdict, cmdi_level_name(r.level), (unsigned)r.score, s);
+        int lvl = cmdi_check(s, strlen(s));
+        const char *verdict = (lvl >= 3) ? "BLOCK" : (lvl == 2) ? "WARN" : "ALLOW";
+        printf("%-5s %-8s | %s\n", verdict, cmdi_level_name((cmdi_level_t)lvl), s);
     }
+
+    cmdi_stats_t st;
+    memset(&st, 0, sizeof st);
+    cmdi_stats(&st);
+    printf("stats: evals=%llu medium+high+critical=%llu\n",
+           (unsigned long long)st.evals,
+           (unsigned long long)(st.levels[2] + st.levels[3] + st.levels[4]));
     return 0;
 }

@@ -84,6 +84,17 @@ static int parse_uint_field(const char *s, int *out) {
     return 1;
 }
 
+static void print_engine_stats(void) {
+    cmdi_stats_t st;
+    memset(&st, 0, sizeof st);
+    cmdi_stats(&st);
+    printf("engine stats: evals=%llu levels[NONE=%llu LOW=%llu MEDIUM=%llu HIGH=%llu CRIT=%llu] obfuscated=%llu\n",
+           (unsigned long long)st.evals,
+           (unsigned long long)st.levels[0], (unsigned long long)st.levels[1],
+           (unsigned long long)st.levels[2], (unsigned long long)st.levels[3],
+           (unsigned long long)st.levels[4], (unsigned long long)st.obfuscated);
+}
+
 static void print_result(const cmdi_result_t *r, const char *payload) {
     printf("[%-8s] score=%-3u obf=0x%02x syn=0x%04x cmd=%-12s reason=%-30s | %s\n",
            cmdi_level_name(r->level), r->score, r->obfusc, r->syntax,
@@ -207,6 +218,7 @@ static int run_tsv(const char *path, int verbose) {
     free(line);
     free(payload);
     fclose(fp);
+    print_engine_stats();
     return 0;
 }
 
@@ -259,6 +271,7 @@ static int run_bench(const char *path, long iters) {
     for (size_t i = 0; i < cnt; i++) free(bufs[i]);
     free(bufs);
     free(lens);
+    print_engine_stats();
     return 0;
 }
 
@@ -281,6 +294,7 @@ static int run_fuzz(long iters) {
         sink += r.score;
     }
     printf("fuzz iters=%ld ok sink=%llu\n", iters, (unsigned long long)sink);
+    print_engine_stats();
     return 0;
 }
 

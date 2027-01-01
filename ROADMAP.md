@@ -216,3 +216,10 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **语义**：禁用命令不按已收录规则计分（基础分/邻接链/参数档位失效），落入"未知命令"逻辑（已执行上下文 + 敏感实参 → `20 + weight_lut`，孤立敏感实参 → `weight_lut*5/8`），防止"禁用一条规则 → 高危 payload 变 0 分"。
 - **接口**：`cmdi_minfo_t` 增加 `disabled_count`（API 5 → 6，版本 4.1.0）；CLI `--info`、demo 头部显示禁用数。
 - **验证**：禁用 `wget` 实测 `wget http://x -O /tmp/x` 从 `SEMANTIC_DOWNLOAD_LAND 110/BLOCK` 降为 `UNKNOWN_CMD_STANDALONE_ARG 28/LOW`；恢复空表后 `make eval`/`make gate` 全过（TPR 170/170、FPR 0/122、adv 35/35、hard 0/90、~464 ns/eval）；`make test`/`make all` 零警告。
+
+## 23. V4.1.0 极简判定接口与可观测性（2027-01-01）
+
+- **极简接口**：`cmdi_check(input, len)` 单函数返回 0..4 风险等级（`CMDI_LVL_*`），集成方首选入口；`cmdi_eval` 保留为需要 reason/syntax 位图的完整诊断路径。
+- **可观测性**：`cmdi_stats_t { evals, levels[5], obfuscated }` 无锁 relaxed 原子计数（无锁、无 malloc、任意线程并发快照/重置）；`cmdi_stats()` 快照、`cmdi_stats_reset()` 清零；CLI 批量/基准/fuzz 结束与 demo/quickstart 输出统计。
+- **导出符号**：5 → 8（新增 `cmdi_check`/`cmdi_stats`/`cmdi_stats_reset`，增量兼容）；`make exports` 门禁同步为 8。
+- **验证**：`make all` 零警告；hard benign 批量输出 `evals=90 levels[NONE=77 LOW=13 ...]`；demo 640 evals 分档计数正确；quickstart 以 `cmdi_check` 集成；`make test`/`make eval`/`make gate` 通过。

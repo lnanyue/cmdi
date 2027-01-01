@@ -18,7 +18,7 @@
 | 内存 / 延迟 | 规则表 `437 × 24 B = 10,488 B`（10.24 KiB，编译进 `.rodata`）；平均 **~0.47 µs/eval**（`-O2`，混合长度语料，单线程；热路径零 `malloc`、无锁） |
 | 健壮性 | ASan/UBSan 全语料 + 30 万随机输入 + libFuzzer 覆盖率引导 fuzz（CI/夜间）通过；自测 **61 条正例**通过 |
 | 可维护性 | 258 个 C 函数，**圈复杂度全部 ≤ 16**（`CC>16` 0 个，均值 6.48，最高 16；lizard 统计 `src demo examples`） |
-| **职责边界** | 引擎库 `libcmdi`（parser + engine + classify/decode + 编译进库的规则表）只做命令串检查，零协议依赖、零 IO、热路径零分配；共享库仅导出 **5 个** `CMDI_API` 符号 |
+| **职责边界** | 引擎库 `libcmdi`（parser + engine + classify/decode + 编译进库的规则表）只做命令串检查，零协议依赖、零 IO、热路径零分配；共享库仅导出 **8 个** `CMDI_API` 符号（极简判定 + 完整诊断 + 可观测统计） |
 
 > 评测为**自建、单标注**语料，用于证明相对原文的修复有效性与缺陷敏感度，不替代上线前用真实流量负样本做的阈值再校准（详见 `AUDIT.md` §3 局限）。
 
@@ -137,11 +137,8 @@ cmdi demo | engine 4.1.0 | api 6 | rules 437 (disabled 0)
 #include <cmdi.h>   /* 编译链接 build/libcmdi.a 或 -lcmdi */
 
 int app_check(const char *value, size_t len) {
-    cmdi_result_t r;
-    cmdi_eval(value, len, &r);         /* 零 malloc、无锁、无全局可变状态，平均 ~0.47 µs */
-    if (r.score >= 100) return 2;      /* 拦截 */
-    if (r.score >= 60)  return 1;      /* 告警 */
-    return 0;
+    int lvl = cmdi_check(value, len);  /* 只关心等级：0 无风险 / 2 告警 / 3,4 拦截，~0.47 µs */
+    return (lvl >= 3) ? 2 : (lvl == 2) ? 1 : 0;
 }
 ```
 
@@ -161,7 +158,8 @@ cc -std=c11 $(pkg-config --cflags cmdi) examples/quickstart.c \
 - **线程安全**：规则表与配置为只读常量；`cmdi_eval` 不分配堆内存，可任意并发调用。
 - **规则升级**：规则即代码，随引擎库一起编译发布（无独立规则文件与热加载）；如需多套规则，由调用方在构建期选择/裁剪 `cmdi_rules_data.c`。
 - **输入约定**：由调用方完成一次归一化解码（URL/表单 `%XX`、`+`→空格 → UTF-8），显式传 `len`，不依赖 `\0` 结尾；建议对超长参数（>8 KB）做上层限制或采样；API 文档示例类字段可按参数名/Content-Type 放行。
-- **共享库导出**：仅 `cmdi_version / cmdi_api_version / cmdi_level_name / cmdi_eval / cmdi_info` 5 个符号（`-fvisibility=hidden` + Linux version script `src/libcmdi.ver` 双重锁定，`make exports` 可验）。
+- **共享库导出**：8 个符号 = 极简判定 `cmdi_check` + 完整诊断 `cmdi_eval` + 可观测 `cmdi_stats`/`cmdi_stats_reset` + 信息/名称 `cmdi_info`/`cmdi_level_name`/`cmdi_version`/`cmdi_api_version`（`-fvisibility=hidden` + Linux version script 双重锁定，`make exports` 可验）。
+- **可观测性**：进程内无锁原子计数（relaxed，无锁、无 malloc，任意线程并发）——`cmdi_stats_t { evals, levels[5], obfuscated }`，`cmdi_stats()` 快照 / `cmdi_stats_reset()` 清零；CLI 批量/基准/fuzz 结束与 demo/quickstart 均打印统计。
 - **平台支持**：CI 覆盖 Linux x86_64/aarch64 与 macOS arm64；Windows/MSVC 不支持（依赖 POSIX `isatty`/`clock_gettime`）。
 
 ### 6.1 CMake
@@ -282,7 +280,7 @@ V3 已覆盖：八进制 ANSI-C（`$'\143\141\164'`）、变量拼命令名（`c
 
 ## 9. 版本与变更记录
 
-- **V4.1.0（2027-01-01）**：规则启用/禁用开关——`cmdi_rules_data.c` 顶部 `cmdi_disabled_rules` 列表（编译期开关），禁用命令退化为"未知命令"逻辑；`cmdi_minfo_t` 新增 `disabled_count`（API 版本 6，版本 4.1.0）；CLI `--info` 与 demo 头部显示禁用数。
+- **V4.1.0（2027-01-01）**：规则启用/禁用开关 + 极简接口与可观测——新增 `cmdi_check()`（只返回 0..4 风险等级）与 `cmdi_stats()`/`cmdi_stats_reset()`（无锁原子计数：总调用/分档命中/混淆命中）；CLI/demo/quickstart 输出引擎统计；导出符号 5 → 8（新增均为增量，ABI 兼容）。另有规则启用/禁用开关——`cmdi_rules_data.c` 顶部 `cmdi_disabled_rules` 列表（编译期开关），禁用命令退化为"未知命令"逻辑；`cmdi_minfo_t` 新增 `disabled_count`（API 版本 6，版本 4.1.0）；CLI `--info` 与 demo 头部显示禁用数。
 - **V4.0.0（2027-01-01）**：**规则即代码**——移除 YAML 规则源与二进制规则包（`rules/rules.yaml`、`rules/cmdi_rules.blob`、`tools/rulec.py`、运行期加载器 `src/cmdi_ruleset.c`），437 条命令规则表与评分配置改为 C 表项 `src/cmdi_rules_data.c` + 二分查表 `src/cmdi_rules.c` 直接编译进引擎库；公共 API 收敛为 5 个符号（`cmdi_eval` 不再接收规则集句柄，移除加载/释放/状态码接口，API 版本 5）；CLI 移除 `-r`，自测用例迁移至 `tests/selftest.tsv`（61 条 eval，移除 7 条 blob 完整性用例）。
 - **V3.6.0（2027-01-01）**：仓库收敛为**只做引擎**——移除 WAF HTTP 适配层（`waf/`、`include/cmdi_http.h`）、检测服务（`service/`）及 HTTP 基准；CLI 移除 `--http`/`--fuzz-http`；新增 `demo/cmdi_demo.c`（`make demo`）；引擎 API/ABI（API 4）与规则包（v3，437 条）不变。
 - **V3.5.2（2027-01-01）**：全仓 C 函数圈复杂度治理（405 → 0 个超限，CCN ≤16，均值 6.45）；解析器 `LEX_TBL[256]` 查表分派、公共助手复用；修复查表后未闭合 `!` 死循环。

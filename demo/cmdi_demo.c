@@ -138,6 +138,13 @@ static int run_showcase(bool color) {
     }
     double avg = total ? (double)eval_ns / (double)((size_t)total * (size_t)REPS) : 0.0;
     printf("\n%zu/%zu cases passed | avg %.0f ns/eval\n", pass, total, avg);
+    cmdi_stats_t st;
+    memset(&st, 0, sizeof st);
+    cmdi_stats(&st);
+    printf("engine stats: evals=%llu levels[M=%llu H=%llu C=%llu] obfuscated=%llu\n",
+           (unsigned long long)st.evals, (unsigned long long)st.levels[2],
+           (unsigned long long)st.levels[3], (unsigned long long)st.levels[4],
+           (unsigned long long)st.obfuscated);
     return pass == total ? 0 : 1;
 }
 

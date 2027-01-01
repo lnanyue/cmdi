@@ -13,7 +13,7 @@
 | 100 | 44/170 (25.9%) | 3/122 (2.5%) |
 | 120 | 37/170 (21.8%) | 0/122 (0.0%) |
 
-| 阈值 score≥ | fixed V3 TPR | fixed V3 FPR |
+| 阈值 score≥ | fixed `cmdi` TPR | fixed `cmdi` FPR |
 | :--- | :--- | :--- |
 | 40 | 170/170 (100.0%) | 8/122 (6.6%) |
 | 60 | 170/170 (100.0%) | 0/122 (0.0%) |
@@ -31,7 +31,7 @@
 
 ## 2. 分技术族召回率（阈值 60）
 
-| 技术族 | baseline | fixed V3 |
+| 技术族 | baseline | fixed `cmdi` |
 | :--- | :--- | :--- |
 | ansi_c | 3/4 (75%) | 4/4 (100%) |
 | brace | 0/2 (0%) | 2/2 (100%) |
@@ -103,16 +103,15 @@ PowerShell/编码载荷（`-enc`/`-EncodedCommand` base64→UTF-16LE 递归）�
 
 ## 8. 性能与内存
 
-- 规则包为独立文件 `rules/cmdi_rules.blob`（运行期加载并校验），构建库不含规则数据：
+- 规则即代码：437 条命令规则与评分配置以 C 表项编译在引擎库内（`src/cmdi_rules_data.c`），无外部规则文件与运行期加载器：
 
 ```
-blob=/Users/ming/Workbuddy/2026-12-26-19-36-36/cmdi/rules/cmdi_rules.blob
-format_version=3 rules=437 slots=1024 (load=0.427)
-blob_size=19088 bytes (18.64 KiB) checksum=0xb50f85a5
-layout: header=308B slot_table=16384B string_pool=2392B pad=0B
+engine=4.0.0 api=5
+rules=437 (compiled-in, no external ruleset file)
+table_size=10488 bytes (10.24 KiB)
 ```
 
 - 延迟基准（300,000 次评估，语料混合长度）：
-  - fixed V3  ：`payloads=292 iters=300000 total=129.730 ms  avg=432.4 ns/eval  sink=20323297`（432.4 ns/eval）
-  - baseline ：`payloads=290 iters=300000 total=28.273 ms  avg=94.2 ns/eval  sink=9802522`（94.2 ns/eval，已排除会死循环的超长 Token 样本）
-  - 说明：baseline 内置规则仅 7 条、哈希槽 64；fixed 为 437 条规则、1024 槽，仍为常数时间查表。
+  - fixed `cmdi`：`payloads=292 iters=300000 total=141.454 ms  avg=471.5 ns/eval  sink=20323297`（471.5 ns/eval）
+  - baseline   ：`payloads=290 iters=300000 total=28.640 ms  avg=95.5 ns/eval  sink=9802522`（95.5 ns/eval，已排除会死循环的超长 Token 样本）
+  - 说明：baseline 内置规则仅 7 条；fixed 为 437 条规则按名称二分查表（编译进引擎，只读常量段），无堆分配、无锁。

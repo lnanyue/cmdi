@@ -1,20 +1,21 @@
 /*
- * cmdi.h — 命令注入检测引擎 V3.6.0 公共 API（稳定接口，不含规则数据、协议层与 CLI）
+ * cmdi.h — 命令注入检测引擎 V4.0.0 公共 API（规则即代码，编译进引擎）
  *
  * 职责边界：本仓库只做命令注入检测引擎，只检测“单条待检查文本”这一对象（纯命令检查）。
  *   HTTP 请求解析、URL/JSON/multipart 取参、协议解码、分块/压缩处理等属调用方职责，
- *   不包含在本引擎库内。
+ *   不包含在本引擎库内。规则表（模块类别/基础分/参数权重/邻接矩阵）直接以 C 源码形式
+ *   编译进引擎（src/cmdi_rules_data.c），无外部规则文件、无运行期加载器。
  *
  * 分层：
- *   cmdi_parser.c   词法 + 递归下降语法解析（Shell 文法子集 + cmd/PowerShell 方言；只产出事件，不计分）
- *   cmdi_engine.c   检测引擎（语义特征 + 参数定级 + 邻接链评分），不感知规则如何生成，无 IO、热路径零分配
- *   cmdi_ruleset.c  规则集：二进制规则包(Flat Blob v3)的加载、CRC/布局/特性位校验、命令查表
- *   cmdi_cli.c      独立命令行工具（仅链接上述静态库；不属于引擎库）
- *   rules/          规则源文件（人维护的 YAML）-> tools/rulec.py 编译 -> 二进制 .blob（运行期加载）
+ *   cmdi_parser.c      词法 + 递归下降语法解析（Shell 文法子集 + cmd/PowerShell 方言；只产出事件，不计分）
+ *   cmdi_engine.c      检测引擎（语义特征 + 参数定级 + 邻接链评分），无 IO、热路径零分配
+ *   cmdi_rules_data.c  规则即代码：437 条命令规则表与评分配置（直接编译）
+ *   cmdi_rules.c       规则表二分查找 + 引擎信息/版本接口
+ *   cmdi_cli.c         独立命令行工具（仅链接引擎静态库；不属于引擎库）
+ *   tests/selftest.tsv 自测用例数据（运行期读取，不内嵌源码）
  *
- * 线程模型：规则集对象 cmdi_ruleset_t 构建/加载后只读，可跨线程共享；
- *           cmdi_eval() 无全局可变状态、不分配堆内存，可任意并发调用；
- *           结果写入调用方提供的结构体。
+ * 线程模型：规则表与配置为只读常量；cmdi_eval() 无全局可变状态、不分配堆内存，
+ *           可任意并发调用；结果写入调用方提供的结构体。
  */
 #ifndef CMDI_H
 #define CMDI_H
@@ -32,10 +33,8 @@ extern "C" {
 # define CMDI_API
 #endif
 
-#define CMDI_RULESET_MAGIC           0x32564D43u  /* "CMV2" */
-#define CMDI_RULESET_FORMAT_VERSION  3u            /* v3：新增语法/方言特性开关与评分配置字段 */
-#define CMDI_VERSION_STRING          "3.6.0"       /* 引擎库语义化版本（纯命令检测内核，不含协议层） */
-#define CMDI_API_VERSION             4u            /* 公共 ABI 版本（cmdi.h 不兼容变更时递增） */
+#define CMDI_VERSION_STRING          "4.0.0"       /* 引擎库语义化版本（规则即代码，纯命令检测内核） */
+#define CMDI_API_VERSION             5u            /* 公共 ABI 版本（cmdi.h 不兼容变更时递增） */
 
 /* 语法/特征命中位图（cmdi_result_t.syntax） */
 #define CMDI_SYN_KEYWORD      (1u << 0)  /* 复合语句保留字（if/then/do/case/function/{ } 等） */
@@ -71,57 +70,24 @@ typedef struct {
     uint16_t     syntax;          /* CMDI_SYN_* 位图：本次命中触发的语法/方言特征 */
 } cmdi_result_t;
 
-/* 规则集运行时信息 */
+/* 引擎信息（规则即代码：规则条数 / 编译进二进制的规则表字节数） */
 typedef struct {
-    uint32_t format_version;
     uint32_t rule_count;
-    uint32_t slot_count;
-    uint32_t blob_size;   /* 整个规则包字节数 */
-    uint32_t pool_size;   /* 字符串池字节数（含 NUL 填充） */
-    uint32_t checksum;    /* 规则包 CRC32 */
+    uint32_t table_size;
 } cmdi_minfo_t;
 
-/* 状态码 */
-typedef enum {
-    CMDI_OK = 0,
-    CMDI_ERR_ARG = 1,       /* 参数为空/非法 */
-    CMDI_ERR_IO = 2,        /* 文件打开/读取失败 */
-    CMDI_ERR_SIZE = 3,      /* 文件长度与头部 total_size 不符或过小 */
-    CMDI_ERR_MAGIC = 4,     /* 魔数不符 */
-    CMDI_ERR_VERSION = 5,   /* 规则包格式版本不支持 */
-    CMDI_ERR_LAYOUT = 6,    /* 头部偏移/槽表/字符串池越界或非法 */
-    CMDI_ERR_CHECKSUM = 7,  /* CRC32 不匹配 */
-    CMDI_ERR_CONTENT = 8,   /* 槽表内容非法（哈希不符/非法字符/空槽数不符） */
-    CMDI_ERR_ALLOC = 9,     /* 内存分配失败 */
-    CMDI_ERR_HTTP = 10      /* 保留：历史协议适配层状态码（引擎不会返回，保持 ABI 稳定） */
-} cmdi_status_t;
+/* ---- 引擎接口（无全局可变状态、无锁、热路径零分配） ---- */
 
-/* 不透明规则集句柄（内部持有规则包副本，加载后可释放输入缓冲） */
-typedef struct cmdi_ruleset cmdi_ruleset_t;
+/* 对单条待检查文本求值；input 长度由调用方显式传入（按字节，不依赖 '\0' 结尾） */
+CMDI_API void cmdi_eval(const char *input, size_t len, cmdi_result_t *out);
 
-/* ---- 规则集生命周期（控制面，允许 malloc） ---- */
-
-/* 从 .blob 规则包文件加载（读取 + 完整校验 + 拷贝，成功后不持有文件句柄） */
-CMDI_API cmdi_status_t cmdi_ruleset_load_file(const char *path, cmdi_ruleset_t **out);
-
-/* 从内存规则包加载（内部拷贝，调用方可在返回后释放 buf） */
-CMDI_API cmdi_status_t cmdi_ruleset_load_memory(const void *buf, size_t len, cmdi_ruleset_t **out);
-
-CMDI_API void cmdi_ruleset_free(cmdi_ruleset_t *rs);
-
-/* 查询规则集信息（rs 非空） */
-CMDI_API int cmdi_ruleset_info(const cmdi_ruleset_t *rs, cmdi_minfo_t *out);
-
-/* ---- 热路径（零分配、无锁） ---- */
-
-/* input 由调用方保证长度显式传入（按字节，不依赖 '\0' 结尾）；rs 可为 NULL（返回 NONE） */
-CMDI_API void cmdi_eval(const cmdi_ruleset_t *rs, const char *input, size_t len, cmdi_result_t *out);
+/* 查询引擎信息（规则条数/规则表大小）；out 允许为 NULL */
+CMDI_API void cmdi_info(cmdi_minfo_t *out);
 
 /* 辅助：名称字符串 */
 CMDI_API const char *cmdi_level_name(cmdi_level_t level);
-CMDI_API const char *cmdi_status_str(cmdi_status_t st);
-CMDI_API const char *cmdi_version(void);      /* "3.6.0" */
-CMDI_API uint32_t    cmdi_api_version(void);  /* 4 */
+CMDI_API const char *cmdi_version(void);      /* "4.0.0" */
+CMDI_API uint32_t    cmdi_api_version(void);  /* 5 */
 
 #ifdef __cplusplus
 }

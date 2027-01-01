@@ -25,7 +25,7 @@
 #define FACT_VAR          (1u << 5)  /* 变量展开实参 */
 #define FACT_GLOB         (1u << 6)  /* 路径通配 */
 
-/* 命令能力位图（由规则类别派生，blob v3 无需改动） */
+/* 命令能力位图（由规则类别派生，见 cmdi_rules_data.c 的 CAT_*） */
 #define CAP_NET_DL        (1u << 0)  /* 外联/下载（net 类） */
 #define CAP_FILE_WRITE    (1u << 1)  /* 写入/落地（write 类） */
 #define CAP_EXEC_SINK     (1u << 2)  /* 解释器/执行包装（interp/exec 类） */
@@ -63,8 +63,6 @@ static inline uint8_t caps_of_cat(uint8_t cat) {
 
 /* ==================== 求值状态 ==================== */
 typedef struct {
-    const cmdi_ruleset_t *rs;
-    const CmdiHeader     *hdr;
     cmdi_result_t        *out;
 
     bool     has_escapement;  /* 输入出现 ; | & $ ` ( ) < > 即关闭局部抑制 */
@@ -78,7 +76,7 @@ typedef struct {
     bool     glob_cmd;        /* 未知命令为路径前缀通配（/bin/c?t）：按已混淆上下文结算实参证据 */
 
     uint8_t  prev_cat;
-    const CmdiSlot *cur_cmd;
+    const CmdiRule *cur_cmd;
     uint8_t  cur_cat;
     uint16_t cur_base;
     uint8_t  max_tier;
@@ -132,8 +130,8 @@ typedef struct {
 /* ==================== 热路径内联小工具 ==================== */
 /* lower_ch 等字节工具统一见 cmdi_util.h（cmdi_ascii_lower / cmdi_hexval / cmdi_b64val） */
 
-static inline uint8_t tier_of(const CmdiSlot *slot, uint8_t atype) {
-    return (uint8_t)((slot->arg_2bit >> (atype * 2)) & 0x3u);
+static inline uint8_t tier_of(const CmdiRule *slot, uint8_t atype) {
+    return slot->weight[atype];
 }
 
 static inline uint8_t redir_tier_floor(uint8_t atype) {

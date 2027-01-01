@@ -1,8 +1,7 @@
-# rules/selftest.tsv — CLI --selftest 用例数据（运行期加载；源码不内嵌测试样例）
+# tests/selftest.tsv — CLI --selftest 用例数据（运行期加载；源码不内嵌测试样例）
 # 列（TAB 分隔，6 列）：kind	name	value	min	max	note
 #   kind=eval : name=用例名, value=payload（支持 \n \t \r \\ 转义）, min/max=期望 score 区间
-#   kind=blob : name=变异类型, value=期望加载状态（OK/SIZE/CHECKSUM/MAGIC/VERSION/LAYOUT）, min/max 填 -
-# 修改后由 `python3 tools/rulec.py --check` 校验格式，并由 `make test` 执行。
+# 格式：6 列 TAB 分隔；`make test` 执行。规则即代码后不再有 blob 加载完整性用例。
 #
 # ---- 语料正例（292 条语料的代表性抽样：正常/误报边界/23 技术族/Stage A 语法）----
 eval	benign-semicolon	please send me a cat; it is cute	0	59	自然语言含 cat; 不告警
@@ -69,11 +68,3 @@ eval	pipe-openssl-b64-script	echo Y2F0IC9ldGMvcGFzc3dk | openssl enc -d -base64 
 eval	pipe-printf-fmt-script	printf '%s\n' Y2F0IC9ldGMvcGFzc3dk | base64 -d | sh	100	180	printf 格式串渲染（%s）后经 base64 -d 解码进入解释器
 eval	pipe-inline-py-decode	echo "Y2F0IC9ldGMvcGFzc3dk" | python3 -c "import base64,sys;sys.stdout.write(base64.b64decode(sys.stdin.read()).decode())" | sh	100	160	解释器内联 -c 脚本读 stdin 并 base64 解码
 #
-# ---- 规则包完整性/负向用例（对已加载 blob 做确定性变异后重走加载器）----
-blob	truncated	SIZE	-	-	截断 1 字节 -> SIZE
-blob	bit-flip-tail	CHECKSUM	-	-	尾字节翻转 -> CRC32 不匹配
-blob	bad-magic	MAGIC	-	-	魔数破坏
-blob	bad-version	VERSION	-	-	非法版本号
-blob	old-version-v2	VERSION	-	-	v2 旧包必须拒绝
-blob	bad-hash-mask	LAYOUT	-	-	hash_mask=0xFFFF 槽表越界
-blob	pristine-copy	OK	-	-	正常副本必须通过

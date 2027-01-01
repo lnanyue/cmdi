@@ -1,7 +1,8 @@
-# cmdi — 命令注入检测引擎：构建、规则编译、对照评测、共享库、安装与内存安全检查
+# cmdi — 命令注入检测引擎：构建、对照评测、共享库、安装与内存安全检查
 #
 # 产物边界：
-#   libcmdi.a / libcmdi.{so,dylib} = 纯命令检测引擎（parser + engine + classify/decode + ruleset）
+#   libcmdi.a / libcmdi.{so,dylib} = 纯命令检测引擎（parser + engine + classify/decode + rules）
+#   规则即代码：规则表与评分配置编译在 src/cmdi_rules_data.c，随引擎库分发，无外部规则包
 #   build/cmdi                     = 命令行工具（仅链接引擎静态库，不属于引擎库）
 #   build/cmdi_demo                = 演示程序（静态链接引擎库，make demo 运行）
 CC      ?= gcc
@@ -12,22 +13,21 @@ PREFIX  ?= /usr/local
 DESTDIR ?=
 UNAME_S := $(shell uname -s)
 
-VERSION := 3.6.0
-API_VER := 4
+VERSION := 4.0.0
+API_VER := 5
 
-BUILD   := build
-BLOB    := rules/cmdi_rules.blob
-SPEC    := rules/rules.yaml
-CORPUS  := corpus/corpus.tsv
+BUILD    := build
+CORPUS   := corpus/corpus.tsv
+SELFTEST := tests/selftest.tsv
 
 ENGINE_SRCS := src/cmdi_engine.c src/cmdi_classify.c src/cmdi_decode.c
 PARSER_SRC  := src/cmdi_parser.c
-RULESET_SRC := src/cmdi_ruleset.c
+RULES_SRCS  := src/cmdi_rules.c src/cmdi_rules_data.c
 CLI_SRC     := src/cmdi_cli.c
 DEMO_SRC    := demo/cmdi_demo.c
-# 引擎库 = parser（文法）+ engine（状态机/结算）+ classify/decode（词分类/解码）+ ruleset（规则加载）
+# 引擎库 = parser（文法）+ engine（状态机/结算）+ classify/decode（词分类/解码）+ rules（规则即代码）
 CORE_OBJS   := $(BUILD)/cmdi_engine.o $(BUILD)/cmdi_classify.o $(BUILD)/cmdi_decode.o \
-               $(BUILD)/cmdi_parser.o $(BUILD)/cmdi_ruleset.o
+               $(BUILD)/cmdi_parser.o $(BUILD)/cmdi_rules.o $(BUILD)/cmdi_rules_data.o
 LIB         := $(BUILD)/libcmdi.a
 
 # 共享库：Linux 为 .so（带 SONAME 与版本脚本，仅导出公共 API）；macOS 为 .dylib
@@ -43,23 +43,23 @@ endif
 
 LIB_CFLAGS := $(CFLAGS) -fPIC -fvisibility=hidden
 
-.PHONY: all lib shared rules baseline eval test asan demo example install uninstall clean
+.PHONY: all lib shared baseline eval test asan demo example install uninstall clean
 
-all: $(LIB) $(SHARED_LIB) $(BUILD)/cmdi $(BLOB)
+all: $(LIB) $(SHARED_LIB) $(BUILD)/cmdi
 
 # ---- 演示程序（内置用例 / 交互 / 单条 / 批量）与最小集成示例 ----
 $(BUILD)/cmdi_demo: $(DEMO_SRC) $(LIB) include/cmdi.h | $(BUILD)
 	$(CC) $(CFLAGS) $(DEMO_SRC) $(LIB) -o $@
 
-demo: $(BUILD)/cmdi_demo $(BLOB)
+demo: $(BUILD)/cmdi_demo
 	@echo "== demo/cmdi_demo =="
-	@$(BUILD)/cmdi_demo -r $(BLOB)
+	@$(BUILD)/cmdi_demo
 
 EXAMPLE_SRC := examples/quickstart.c
 
-example: $(LIB) $(BLOB) $(BUILD)/quickstart
+example: $(LIB) $(BUILD)/quickstart
 	@echo "== examples/quickstart =="
-	@$(BUILD)/quickstart $(BLOB)
+	@$(BUILD)/quickstart
 
 $(BUILD)/quickstart: $(EXAMPLE_SRC) $(LIB) include/cmdi.h | $(BUILD)
 	$(CC) $(CFLAGS) $(EXAMPLE_SRC) $(LIB) -o $@
@@ -67,13 +67,7 @@ $(BUILD)/quickstart: $(EXAMPLE_SRC) $(LIB) include/cmdi.h | $(BUILD)
 $(BUILD):
 	mkdir -p $(BUILD)
 
-# ---- 规则：人维护的 YAML -> 编译为独立二进制规则包（运行期加载） ----
-rules: $(BLOB)
-
-$(BLOB): $(SPEC) tools/rulec.py include/cmdi.h src/cmdi_internal.h | $(BUILD)
-	$(PY) tools/rulec.py $(SPEC) $(BLOB)
-
-# ---- 引擎库（只含 parser + engine + classify/decode + ruleset，不含协议层、CLI 与规则数据） ----
+# ---- 引擎库（parser + engine + classify/decode + 编译进库的规则表；不含协议层、CLI 与测试数据） ----
 EVAL_HDR := src/cmdi_eval.h src/cmdi_util.h src/cmdi_internal.h src/cmdi_parser.h include/cmdi.h
 
 $(BUILD)/cmdi_engine.o: src/cmdi_engine.c $(EVAL_HDR) | $(BUILD)
@@ -88,8 +82,11 @@ $(BUILD)/cmdi_decode.o: src/cmdi_decode.c $(EVAL_HDR) | $(BUILD)
 $(BUILD)/cmdi_parser.o: $(PARSER_SRC) src/cmdi_internal.h src/cmdi_parser.h include/cmdi.h | $(BUILD)
 	$(CC) $(LIB_CFLAGS) -c $(PARSER_SRC) -o $@
 
-$(BUILD)/cmdi_ruleset.o: $(RULESET_SRC) src/cmdi_internal.h include/cmdi.h | $(BUILD)
-	$(CC) $(LIB_CFLAGS) -c $(RULESET_SRC) -o $@
+$(BUILD)/cmdi_rules.o: src/cmdi_rules.c src/cmdi_internal.h include/cmdi.h | $(BUILD)
+	$(CC) $(LIB_CFLAGS) -c src/cmdi_rules.c -o $@
+
+$(BUILD)/cmdi_rules_data.o: src/cmdi_rules_data.c src/cmdi_internal.h include/cmdi.h | $(BUILD)
+	$(CC) $(LIB_CFLAGS) -c src/cmdi_rules_data.c -o $@
 
 $(LIB): $(CORE_OBJS)
 	$(AR) rcs $@ $(CORE_OBJS)
@@ -117,22 +114,22 @@ $(BUILD)/baseline_runner: baseline/baseline_runner.c baseline/doc_original.inc |
 baseline: $(BUILD)/baseline_runner
 
 # ---- 测试 / 评测 / 安全检查 ----
-test: $(BUILD)/cmdi $(BUILD)/cmdi_demo $(BLOB)
-	$(PY) tools/rulec.py --check
-	./$(BUILD)/cmdi -r $(BLOB)
-	./$(BUILD)/cmdi_demo -r $(BLOB) > /dev/null
+test: $(BUILD)/cmdi $(BUILD)/cmdi_demo $(SELFTEST)
+	./$(BUILD)/cmdi --selftest
+	./$(BUILD)/cmdi --info
+	./$(BUILD)/cmdi_demo > /dev/null
 
-eval: $(BUILD)/cmdi $(BUILD)/baseline_runner $(BLOB) $(CORPUS)
+eval: $(BUILD)/cmdi $(BUILD)/baseline_runner $(CORPUS)
 	$(PY) tools/eval.py
 
-asan: $(BLOB) $(CORPUS) | $(BUILD)
+asan: $(CORPUS) $(SELFTEST) | $(BUILD)
 	$(CC) -O1 -g -std=c11 -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude -Isrc \
-		-Wall -Wextra $(ENGINE_SRCS) $(PARSER_SRC) $(RULESET_SRC) $(CLI_SRC) -o $(BUILD)/cmdi_asan
-	./$(BUILD)/cmdi_asan -r $(BLOB) --selftest
-	./$(BUILD)/cmdi_asan -r $(BLOB) -f $(CORPUS) > /dev/null
-	./$(BUILD)/cmdi_asan -r $(BLOB) --fuzz 300000
+		-Wall -Wextra $(ENGINE_SRCS) $(PARSER_SRC) $(RULES_SRCS) $(CLI_SRC) -o $(BUILD)/cmdi_asan
+	./$(BUILD)/cmdi_asan --selftest
+	./$(BUILD)/cmdi_asan -f $(CORPUS) > /dev/null
+	./$(BUILD)/cmdi_asan --fuzz 300000
 
-# ---- 安装（引擎库 + 头文件 + pkg-config + CLI + 规则包） ----
+# ---- 安装（引擎库 + 头文件 + pkg-config + CLI + 自测用例） ----
 $(BUILD)/cmdi.pc: Makefile | $(BUILD)
 	@printf '%s\n' \
 	  'prefix=$(PREFIX)' \
@@ -159,8 +156,7 @@ endif
 	install -m 644 include/cmdi.h $(DESTDIR)$(PREFIX)/include/
 	install -m 644 $(BUILD)/cmdi.pc $(DESTDIR)$(PREFIX)/lib/pkgconfig/
 	install -m 755 $(BUILD)/cmdi $(DESTDIR)$(PREFIX)/bin/
-	install -m 644 $(BLOB) $(DESTDIR)$(PREFIX)/share/cmdi/
-	install -m 644 rules/selftest.tsv $(DESTDIR)$(PREFIX)/share/cmdi/
+	install -m 644 $(SELFTEST) $(DESTDIR)$(PREFIX)/share/cmdi/
 
 uninstall:
 	rm -f $(DESTDIR)$(PREFIX)/lib/libcmdi.a \

@@ -3,13 +3,13 @@
  *
  * 构建与运行：
  *   make demo                                        # 内置演示用例
- *   ./build/cmdi_demo -r rules/cmdi_rules.blob       # 同上
- *   ./build/cmdi_demo -r rules/cmdi_rules.blob -i    # 交互模式（:q 退出）
- *   ./build/cmdi_demo -r rules/cmdi_rules.blob -e '127.0.0.1; cat /etc/passwd'
- *   ./build/cmdi_demo -r rules/cmdi_rules.blob -f payloads.txt
+ *   ./build/cmdi_demo                                # 同上
+ *   ./build/cmdi_demo -i                             # 交互模式（:q 退出）
+ *   ./build/cmdi_demo -e '127.0.0.1; cat /etc/passwd'
+ *   ./build/cmdi_demo -f payloads.txt
  *
- * 演示程序只做“检测结果展示”：调用 cmdi_ruleset_load_file → cmdi_eval →
- * 按 score 映射为 ALLOW/WARN/BLOCK（60 告警、100 拦截），不做任何协议解析。
+ * 演示程序只做“检测结果展示”：调用 cmdi_eval → 按 score 映射为 ALLOW/WARN/BLOCK
+ * （60 告警、100 拦截），不做任何协议解析；规则表已编译进引擎（规则即代码）。
  */
 #define _POSIX_C_SOURCE 200809L
 #include <stdbool.h>
@@ -116,9 +116,9 @@ static void report_one(const cmdi_result_t *r, const char *payload, bool color) 
            r->reason ? r->reason : "-", syn, pv);
 }
 
-static void eval_print(const cmdi_ruleset_t *rs, const char *line, bool color) {
+static void eval_print(const char *line, bool color) {
     cmdi_result_t r;
-    cmdi_eval(rs, line, strlen(line), &r);
+    cmdi_eval(line, strlen(line), &r);
     report_one(&r, line, color);
 }
 
@@ -127,12 +127,12 @@ static void strip_eol(char *s) {
     while (n > 0 && (s[n - 1] == '\n' || s[n - 1] == '\r')) s[--n] = '\0';
 }
 
-static int run_showcase(const cmdi_ruleset_t *rs, bool color) {
+static int run_showcase(bool color) {
     cmdi_minfo_t mi;
     memset(&mi, 0, sizeof mi);
-    (void)cmdi_ruleset_info(rs, &mi);
-    printf("cmdi demo | engine %s | api %u | rules %u | checksum 0x%08x\n\n",
-           cmdi_version(), cmdi_api_version(), mi.rule_count, mi.checksum);
+    cmdi_info(&mi);
+    printf("cmdi demo | engine %s | api %u | rules %u (compiled-in)\n\n",
+           cmdi_version(), cmdi_api_version(), mi.rule_count);
     const size_t total = sizeof SHOWCASE / sizeof SHOWCASE[0];
     enum { REPS = 64 };
     size_t pass = 0;
@@ -142,7 +142,7 @@ static int run_showcase(const cmdi_ruleset_t *rs, bool color) {
         cmdi_result_t r;
         size_t len = strlen(dc->input);
         uint64_t t0 = now_ns();
-        for (int rep = 0; rep < REPS; rep++) cmdi_eval(rs, dc->input, len, &r);
+        for (int rep = 0; rep < REPS; rep++) cmdi_eval(dc->input, len, &r);
         eval_ns += now_ns() - t0;
         bool ok = (class_of(r.score) == dc->want);
         if (ok) pass++;
@@ -156,7 +156,7 @@ static int run_showcase(const cmdi_ruleset_t *rs, bool color) {
     return pass == total ? 0 : 1;
 }
 
-static int run_repl(const cmdi_ruleset_t *rs, bool color) {
+static int run_repl(bool color) {
     bool tty = isatty(STDIN_FILENO) != 0;
     char line[LINE_MAX_LEN];
     if (tty) printf("cmdi interactive demo — 每行输入一段待检测文本，:q 退出\n");
@@ -166,12 +166,12 @@ static int run_repl(const cmdi_ruleset_t *rs, bool color) {
         strip_eol(line);
         if (line[0] == '\0') continue;
         if (strcmp(line, ":q") == 0 || strcmp(line, "quit") == 0 || strcmp(line, "exit") == 0) break;
-        eval_print(rs, line, color);
+        eval_print(line, color);
     }
     return 0;
 }
 
-static int run_file(const cmdi_ruleset_t *rs, const char *path, bool color) {
+static int run_file(const char *path, bool color) {
     FILE *fp = fopen(path, "r");
     if (!fp) {
         fprintf(stderr, "cannot open %s\n", path);
@@ -180,7 +180,7 @@ static int run_file(const cmdi_ruleset_t *rs, const char *path, bool color) {
     char line[LINE_MAX_LEN];
     while (fgets(line, sizeof line, fp)) {
         strip_eol(line);
-        if (line[0] && line[0] != '#') eval_print(rs, line, color);
+        if (line[0] && line[0] != '#') eval_print(line, color);
     }
     fclose(fp);
     return 0;
@@ -188,21 +188,15 @@ static int run_file(const cmdi_ruleset_t *rs, const char *path, bool color) {
 
 static void usage(const char *p) {
     fprintf(stderr,
-            "usage: %s [-r <rules.blob>] [mode]\n"
+            "usage: %s [mode]\n"
             "  (no mode)        run built-in showcase cases\n"
             "  -i               interactive mode (one payload per line, :q to quit)\n"
             "  -e <payload>     evaluate one payload\n"
-            "  -f <file>        evaluate one payload per line from file\n"
-            "default rules blob: rules/cmdi_rules.blob\n", p);
+            "  -f <file>        evaluate one payload per line from file\n", p);
 }
 
 int main(int argc, char **argv) {
-    const char *blob = "rules/cmdi_rules.blob";
     int i = 1;
-    if (i + 1 < argc && strcmp(argv[i], "-r") == 0) {
-        blob = argv[i + 1];
-        i += 2;
-    }
     const char *mode = (i < argc) ? argv[i] : "";
     if (strcmp(mode, "-h") == 0 || strcmp(mode, "--help") == 0) {
         usage(argv[0]);
@@ -215,18 +209,11 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    cmdi_ruleset_t *rs = NULL;
-    cmdi_status_t st = cmdi_ruleset_load_file(blob, &rs);
-    if (st != CMDI_OK) {
-        fprintf(stderr, "load %s failed: %s\n", blob, cmdi_status_str(st));
-        return 1;
-    }
     bool color = isatty(STDOUT_FILENO) != 0;
     int rc = 0;
-    if (strcmp(mode, "-i") == 0) rc = run_repl(rs, color);
-    else if (strcmp(mode, "-e") == 0) eval_print(rs, argv[i + 1], color);
-    else if (strcmp(mode, "-f") == 0) rc = run_file(rs, argv[i + 1], color);
-    else rc = run_showcase(rs, color);
-    cmdi_ruleset_free(rs);
+    if (strcmp(mode, "-i") == 0) rc = run_repl(color);
+    else if (strcmp(mode, "-e") == 0) eval_print(argv[i + 1], color);
+    else if (strcmp(mode, "-f") == 0) rc = run_file(argv[i + 1], color);
+    else rc = run_showcase(color);
     return rc;
 }

@@ -1,6 +1,6 @@
 # cmdi P0 路线图与排期（文法解析 → 第三方基准）
 
-> **范围说明（V3.6.0，2027-01-01）**：本仓库按“只做引擎”收敛，已移除 HTTP 适配层（`waf/`）、检测服务（`service/`）与 HTTP 基准（`benchmark/`）；以下涉及这些组件的内容为历史记录，当前仓库仅保留引擎库、CLI、`demo/`、规则与自建语料评测。
+> **范围说明（V4.0.0，2027-01-01）**：本仓库按“只做引擎 + 规则即代码”收敛：已移除 HTTP 适配层（`waf/`）、检测服务（`service/`）与 HTTP 基准（`benchmark/`）；规则改为 C 表项直接编译进引擎（`src/cmdi_rules_data.c`），无 YAML/二进制规则包。以下涉及这些组件或旧规则包的内容为历史记录，当前仓库仅保留引擎库、CLI、`demo/`、自测用例与自建语料评测。
 
 > **执行状态（2026-12-26）**：**Stage A（A0–A4）已完成**，v3 规则包冻结（`format_version=3`，**437 条**，19,088 B，`checksum=0xb50f85a5`，`sha256=05a1cad7...`）；**Stage B（B0–B4）已执行完成**：BlazeHTTP 全量 33,877 文件 0 error，阈值 60 白样本误报 **0/33,219（0.0000%）**、命令注入子集 **41/41（100%）**（V3.3 补齐，见 §12）；已交付可部署 HTTP 检测服务 `cmdi_wafd`、共享库/安装目标与压测（~42k QPS）。执行记录见 §8/§9/§11。
 > 实测：292 语料 TPR **167/170 = 98.2%**、FPR **0/122 = 0.0%**（阈值 60）；语法对抗 **35/35 = 100%**；困难正常 90 条误报 **0/90**；延迟 **~270 ns/eval**（`-O2`，300,000 次）；ASan/UBSan 全语料 + 30 万 fuzz 通过；自测 25 正例 + 7 规则包完整性用例全过。执行记录见 §8。
@@ -180,3 +180,9 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - 移除 HTTP/WAF 适配层、检测服务与 HTTP 基准，仓库仅保留引擎库（parser/engine/classify/decode/ruleset）、CLI、demo、规则与自建语料评测。
 - 新增 `demo/cmdi_demo.c` 与 `make demo`（内置 10 条用例、`-i` 交互、`-e` 单条、`-f` 批量）。
 - 引擎 API/ABI（API 4）与规则包（v3，437 条）不变；版本 3.6.0。
+
+## 18. V4.0.0 规则即代码（2027-01-01）
+
+- **目标**：取消 YAML → 二进制规则包 → 运行期加载链路，规则直接以 C 代码表项编译进引擎，减少构建步骤、分发文件与加载失败面。
+- **结果**：`src/cmdi_rules_data.c`（437 条规则 + `cmdi_cfg`）编译进 `libcmdi`，`src/cmdi_rules.c` 二分查表；删除 `src/cmdi_ruleset.c`、`rules/`、`tools/rulec.py`；公共 API 收敛为 5 个符号（API 5，版本 4.0.0）；自测用例移至 `tests/selftest.tsv`（61 条 eval）。
+- **验证**：selftest 61、`make eval` TPR 170/170 / FPR 0/122 / adv 35/35 / hard 0/90 / ~472 ns/eval、`make asan`（30 万 fuzz）、`make example`/`demo`/`install`；258 函数 CCN ≤16（均值 6.48）；导出 5 符号。

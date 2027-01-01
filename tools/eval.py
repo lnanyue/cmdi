@@ -19,7 +19,6 @@ RES = ROOT / "results"
 CORPUS = ROOT / "corpus" / "corpus.tsv"
 ADV_CORPUS = ROOT / "corpus" / "syntax_adv.tsv"
 HARD_CORPUS = ROOT / "corpus" / "benign_hard.tsv"
-BLOB = ROOT / "rules" / "cmdi_rules.blob"
 FIXED_BIN = BUILD / "cmdi"
 BASE_BIN = BUILD / "baseline_runner"
 THRESHOLDS = [40, 60, 80, 100, 120]
@@ -42,13 +41,13 @@ def load_corpus():
 
 def run_tsv(path):
     """用 fixed 引擎跑语料 TSV，返回逐行结果（label tech score level reason cmd）。"""
-    p = subprocess.run([str(FIXED_BIN), "-r", str(BLOB), "-f", str(path)],
+    p = subprocess.run([str(FIXED_BIN), "-f", str(path)],
                        capture_output=True, text=True, check=True)
     return [ln.split("\t") for ln in p.stdout.splitlines()]
 
 
 def run_fixed(rows):
-    subprocess.run([str(FIXED_BIN), "-r", str(BLOB), "--selftest"], capture_output=True, text=True, check=True)
+    subprocess.run([str(FIXED_BIN), "--selftest"], capture_output=True, text=True, check=True)
     parsed = run_tsv(CORPUS)
     assert len(parsed) == len(rows), (len(parsed), len(rows))
     res = []
@@ -165,7 +164,7 @@ def main():
     hangs = [(c[1], len(c[2]), r["score"]) for c, r in zip(rows, base) if r["level"] == "HANG"]
 
     # 延迟基准：fixed 用全量语料；baseline 排除会触发死循环的超长 Token 样本
-    info_out = subprocess.run([str(FIXED_BIN), "-r", str(BLOB), "--info"], capture_output=True, text=True, check=True).stdout
+    info_out = subprocess.run([str(FIXED_BIN), "--info"], capture_output=True, text=True, check=True).stdout
     no_hang_path = BUILD / "corpus_nohang.tsv"
     with open(no_hang_path, "w", encoding="utf-8") as f:
         for ln in CORPUS.read_text(encoding="utf-8").splitlines():
@@ -175,7 +174,7 @@ def main():
             if len(payload.encode()) > 4000:
                 continue
             f.write(ln + "\n")
-    fixed_bench_line, fixed_ns = bench([str(FIXED_BIN), "-r", str(BLOB)], CORPUS, 300000)
+    fixed_bench_line, fixed_ns = bench([str(FIXED_BIN)], CORPUS, 300000)
     base_bench_line, base_ns = bench([str(BASE_BIN)], no_hang_path, 300000)
 
     out = dict(
@@ -219,7 +218,7 @@ def main():
 | :--- | :--- | :--- |
 {thr_rows(m_base)}
 
-| 阈值 score≥ | fixed V3 TPR | fixed V3 FPR |
+| 阈值 score≥ | fixed `cmdi` TPR | fixed `cmdi` FPR |
 | :--- | :--- | :--- |
 {thr_rows(m_fixed)}
 
@@ -233,7 +232,7 @@ def main():
 
 ## 2. 分技术族召回率（阈值 60）
 
-| 技术族 | baseline | fixed V3 |
+| 技术族 | baseline | fixed `cmdi` |
 | :--- | :--- | :--- |
 {fam_rows}
 
@@ -280,16 +279,16 @@ PowerShell/编码载荷（`-enc`/`-EncodedCommand` base64→UTF-16LE 递归）�
 
 ## 8. 性能与内存
 
-- 规则包为独立文件 `rules/cmdi_rules.blob`（运行期加载并校验），构建库不含规则数据：
+- 规则即代码：437 条命令规则与评分配置以 C 表项编译在引擎库内（`src/cmdi_rules_data.c`），无外部规则文件与运行期加载器：
 
 ```
 {info_out.strip()}
 ```
 
 - 延迟基准（300,000 次评估，语料混合长度）：
-  - fixed V3  ：`{fixed_bench_line}`（{fixed_ns:.1f} ns/eval）
-  - baseline ：`{base_bench_line}`（{base_ns:.1f} ns/eval，已排除会死循环的超长 Token 样本）
-  - 说明：baseline 内置规则仅 7 条、哈希槽 64；fixed 为 437 条规则、1024 槽，仍为常数时间查表。
+  - fixed `cmdi`：`{fixed_bench_line}`（{fixed_ns:.1f} ns/eval）
+  - baseline   ：`{base_bench_line}`（{base_ns:.1f} ns/eval，已排除会死循环的超长 Token 样本）
+  - 说明：baseline 内置规则仅 7 条；fixed 为 437 条规则按名称二分查表（编译进引擎，只读常量段），无堆分配、无锁。
 """
     (RES / "report.md").write_text(md, encoding="utf-8")
 

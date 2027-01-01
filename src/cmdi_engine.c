@@ -6,7 +6,7 @@
  *   作用域隔离误报抑制与引号逃逸重扫。
  *   词分类/敏感目标判定在 cmdi_classify.c，解码器在 cmdi_decode.c。
  *
- * 不含规则来源、不含 IO、不含 CLI；规则通过 cmdi_ruleset_t（已校验的只读 blob）只读访问。
+ * 不含规则来源、不含 IO、不含 CLI；规则表编译在 cmdi_rules_data.c，经 cmdi_rule_lookup() 只读访问。
  * 热路径零 malloc：状态全部在栈上（EvalState ~160B + 解析器栈帧 ~2.8KB；嵌套脚本递归上限 4）。
  */
 #include <ctype.h>
@@ -22,7 +22,7 @@
 #define SCORE_CRIT   150
 
 
-static void eval_stream(const cmdi_ruleset_t *rs, const char *s, size_t len,
+static void eval_stream(const char *s, size_t len,
                         cmdi_result_t *out, int depth, bool force_escaped, int decode_depth);
 static void merge_sub_result(EvalState *st, const cmdi_result_t *sub,
                              const char *fallback, uint16_t fallback_len, const char *reason);
@@ -44,11 +44,9 @@ static void raise_candidate(EvalState *st, uint16_t score, const char *reason,
     }
 }
 
-static bool slot_name_is(const EvalState *st, const CmdiSlot *slot, const char *name) {
+static bool slot_name_is(const CmdiRule *slot, const char *name) {
     size_t nl = strlen(name);
-    if (slot->str_len != nl) return false;
-    const char *p = cmdi_pool(st->rs) + slot->str_off;
-    return memcmp(p, name, nl) == 0;
+    return slot->name_len == nl && memcmp(slot->name, name, nl) == 0;
 }
 
 /* ==================== 流式语义事实层（V4） ==================== */
@@ -394,7 +392,7 @@ static void pipe_unit_effect(EvalState *st) {
     if (st->cur_cat == CAT_EXEC_INTERP && st->pipe_in_len > 0 && !st->cur_has_script &&
         st->depth < CMDI_MAX_NEST_DEPTH) {
         cmdi_result_t sub;
-        eval_stream(st->rs, st->pipe_lit, st->pipe_in_len, &sub, st->depth + 1, true, st->decode_depth);
+        eval_stream(st->pipe_lit, st->pipe_in_len, &sub, st->depth + 1, true, st->decode_depth);
         if (sub.score >= 60) merge_sub_result(st, &sub, st->pipe_lit, st->pipe_in_len, "PIPE_LITERAL_SCRIPT");
     }
 }
@@ -411,30 +409,30 @@ static void reset_flow(EvalState *st) {
 }
 
 /* 首参即脚本串的命令（eval / iex / awk 家族 + 代码执行原语名称表） */
-static bool expects_script_first_arg(const EvalState *st, const CmdiSlot *slot) {
+static bool expects_script_first_arg(const CmdiRule *slot) {
     static const char *const NAMES[] = {"eval", "iex", "invoke-expression",
                                         "awk", "gawk", "mawk", "nawk"};
     for (size_t i = 0; i < sizeof(NAMES) / sizeof(NAMES[0]); i++)
-        if (slot_name_is(st, slot, NAMES[i])) return true;
+        if (slot_name_is(slot, NAMES[i])) return true;
     for (size_t i = 0; i < CMDI_EXEC_SINK_COUNT; i++)
-        if (slot_name_is(st, slot, CMDI_EXEC_SINKS[i].name)) return true;
+        if (slot_name_is(slot, CMDI_EXEC_SINKS[i].name)) return true;
     return false;
 }
 
-static bool is_powershell(const EvalState *st, const CmdiSlot *slot) {
-    return slot_name_is(st, slot, "powershell") || slot_name_is(st, slot, "pwsh");
+static bool is_powershell(const CmdiRule *slot) {
+    return slot_name_is(slot, "powershell") || slot_name_is(slot, "pwsh");
 }
 
 /* 整段输入即单条裸命令时可免除独立折扣的短侦察命令：token 本身几乎不可能是自然语言/配置值
  * （js/sh/php/node/ps 等同时是语言名或常见缩写的命令不在此列，避免 JSON 配置值误报）。 */
-static bool bare_cmd_exempt(const EvalState *st, const CmdiSlot *slot) {
+static bool bare_cmd_exempt(const CmdiRule *slot) {
     static const char *const NAMES[] = {"id", "whoami", "uname", "printenv"};
     for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
-        if (slot_name_is(st, slot, NAMES[i])) return true;
+        if (slot_name_is(slot, NAMES[i])) return true;
     return false;
 }
 
-static void start_unit(EvalState *st, const CmdiSlot *slot, bool force_escaped, bool name_obf) {
+static void start_unit(EvalState *st, const CmdiRule *slot, bool force_escaped, bool name_obf) {
     st->cur_cmd = slot;
     st->cur_unknown = false;
     st->unk_name_ok = false;
@@ -447,49 +445,49 @@ static void start_unit(EvalState *st, const CmdiSlot *slot, bool force_escaped, 
     st->cmd_caps = caps_of_cat(slot->category);
     st->arg_facts = 0;
     reset_flow(st);
-    st->cur_producer = slot_name_is(st, slot, "echo") || (st->cur_printf = slot_name_is(st, slot, "printf"));
-    if (slot_name_is(st, slot, "base64")) st->dec_cmd = DEC_CMD_BASE64;
-    else if (slot_name_is(st, slot, "xxd")) st->dec_cmd = DEC_CMD_XXD;
-    else if (slot_name_is(st, slot, "openssl")) st->dec_cmd = DEC_CMD_OPENSSL;
+    st->cur_producer = slot_name_is(slot, "echo") || (st->cur_printf = slot_name_is(slot, "printf"));
+    if (slot_name_is(slot, "base64")) st->dec_cmd = DEC_CMD_BASE64;
+    else if (slot_name_is(slot, "xxd")) st->dec_cmd = DEC_CMD_XXD;
+    else if (slot_name_is(slot, "openssl")) st->dec_cmd = DEC_CMD_OPENSSL;
     else if (slot->category == CAT_EXEC_INTERP) st->dec_cmd = DEC_CMD_INTERP;
     st->pipe_out_len = 0;
-    uint16_t base = slot->base_score;
+    uint16_t base = slot->base;
     /* 命令名经引号拆分/转义/解码/变量拼接还原 → 本身即混淆证据，不再套用首命令折扣；
      * 整段输入就是单条裸侦察命令（id/whoami/uname/printenv 且基础分≥60）时同样不折扣：
      * 参数值整体等于该命令即完整命令串，不是自然语言里引用的命令词。 */
     if (!name_obf && !st->escaped && !force_escaped &&
-        !(st->sole_input && base >= SCORE_MEDIUM && bare_cmd_exempt(st, slot)))
+        !(st->sole_input && base >= SCORE_MEDIUM && bare_cmd_exempt(slot)))
         base = (uint16_t)(base / CMDI_STANDALONE_DIV);
     st->cur_base = base;
     st->max_tier = 0;
     for (uint8_t k = 0; k < st->pending_arg_cnt; k++) {
-        uint8_t tier = (uint8_t)((slot->arg_2bit >> (st->pending_arg_types[k] * 2)) & 0x3u);
+        uint8_t tier = slot->weight[st->pending_arg_types[k]];
         if (tier > st->max_tier) st->max_tier = tier;
     }
     if (st->pending_tier_floor > st->max_tier) st->max_tier = st->pending_tier_floor;
     st->pending_arg_cnt = 0;
     st->pending_tier_floor = 0;
-    st->pending_script = expects_script_first_arg(st, slot);
+    st->pending_script = expects_script_first_arg(slot);
     st->pending_decode = false;
 }
 
 static void flush_known_cmd(EvalState *st) {
     uint16_t unit = st->cur_base;
-    unit = (uint16_t)(unit + st->hdr->weight_lut[st->max_tier & 3u]);
+    unit = (uint16_t)(unit + cmdi_cfg.weight_lut[st->max_tier & 3u]);
     uint16_t adj = 0;
     if (st->prev_cat != CAT_NONE && st->cur_cat != CAT_NONE)
-        adj = st->hdr->adj_matrix[st->prev_cat][st->cur_cat];
+        adj = cmdi_cfg.adj_matrix[st->prev_cat][st->cur_cat];
     unit = (uint16_t)(unit + adj);
     /* 命令替换上下文：输入中出现 $()/`cmd` 本身就是明确的执行意图，
      * 低基础分命令（ping/touch/nslookup…）在替换内提升到可拦截区间 */
     if (st->sub_depth > 0) unit = (uint16_t)(unit + 30);
-    const char *name = cmdi_pool(st->rs) + st->cur_cmd->str_off;
+    const char *name = st->cur_cmd->name;
     raise_candidate(st, unit, adj ? "ADJACENCY_CHAIN_MATCH" : "CMD_ARG_MATRIX_MATCH",
-                    name, st->cur_cmd->str_len, st->cur_cat);
+                    name, st->cur_cmd->name_len, st->cur_cat);
     /* 语义事实组合（单命令多实参协同 / 外联下载 + 落地路径） */
     const char *sem_reason = NULL;
     uint16_t sem = semantic_chain_score(st, &sem_reason);
-    if (sem) raise_candidate(st, sem, sem_reason, name, st->cur_cmd->str_len, st->cur_cat);
+    if (sem) raise_candidate(st, sem, sem_reason, name, st->cur_cmd->name_len, st->cur_cat);
     /* 管道字面量：解码 / 解释器执行上游输出 */
     pipe_unit_effect(st);
     /* 透传类（echo/true/:）不覆盖 prev_cat，防止中间跳板断链 */
@@ -508,10 +506,10 @@ static void flush_unknown_cmd(EvalState *st) {
     if (st->unk_tier > 0) {
         uint16_t s;
         if (st->escaped || st->sub_depth > 0 || st->glob_cmd) {
-            s = (uint16_t)(20u + st->hdr->weight_lut[st->unk_tier & 3u]);
+            s = (uint16_t)(20u + cmdi_cfg.weight_lut[st->unk_tier & 3u]);
             raise_candidate(st, s, "UNKNOWN_CMD_SENSITIVE_ARG", st->unk_name, st->unk_name_len, CAT_NONE);
         } else {
-            s = (uint16_t)((st->hdr->weight_lut[st->unk_tier & 3u] * 5u) / 8u);
+            s = (uint16_t)((cmdi_cfg.weight_lut[st->unk_tier & 3u] * 5u) / 8u);
             raise_candidate(st, s, "UNKNOWN_CMD_STANDALONE_ARG", st->unk_name, st->unk_name_len, CAT_NONE);
         }
         st->syntax |= CMDI_SYN_UNKNOWN_CMD;
@@ -538,7 +536,7 @@ static void flush_pending_redir(EvalState *st) {
         }
     }
     if (sensitive) {
-        uint16_t s = (uint16_t)(CMDI_PARAM_REDIR_BASE(st->hdr) + st->hdr->weight_lut[tier & 3u]);
+        uint16_t s = (uint16_t)(cmdi_cfg.redirect_base + cmdi_cfg.weight_lut[tier & 3u]);
         raise_candidate(st, s, "REDIRECT_SENSITIVE_PATH", NULL, 0, CAT_NONE);
     }
 }
@@ -578,7 +576,7 @@ static bool handle_brace_cmd(EvalState *st, const char *w, uint16_t len) {
 
     char norm[64]; size_t nl = 0;
     if (!normalize_cmd(w + 1, (uint16_t)(e - 1), norm, sizeof norm, &nl)) return false;
-    const CmdiSlot *slot = cmdi_rs_lookup(st->rs, norm, nl);
+    const CmdiRule *slot = cmdi_rule_lookup(norm, nl);
     if (!slot) return false;
 
     st->global_obf |= OBF_BRACE_EXPAND;
@@ -604,7 +602,7 @@ static void merge_sub_result(EvalState *st, const cmdi_result_t *sub,
                              const char *fallback, uint16_t fallback_len, const char *reason) {
     if (sub->score == 0) return;
     uint16_t combined = (uint16_t)(sub->score +
-        st->hdr->adj_matrix[st->cur_cat][sub->matched_category]);
+        cmdi_cfg.adj_matrix[st->cur_cat][sub->matched_category]);
     uint16_t namelen = sub->matched_cmd[0] ? (uint16_t)strlen(sub->matched_cmd) : fallback_len;
     const char *name = sub->matched_cmd[0] ? sub->matched_cmd : fallback;
     raise_candidate(st, combined, reason, name, namelen, sub->matched_category);
@@ -627,7 +625,7 @@ static void try_quoted_shell_fragment(EvalState *st, const char *w, uint16_t len
     }
     if (!sep_like) return;
     cmdi_result_t sub;
-    eval_stream(st->rs, w, len, &sub, st->depth + 1, true, st->decode_depth);
+    eval_stream(w, len, &sub, st->depth + 1, true, st->decode_depth);
     if (sub.score >= 60) merge_sub_result(st, &sub, w, len, "QUOTED_SHELL_STRING");
 }
 
@@ -642,7 +640,7 @@ static void eval_escaped_construct(EvalState *st, const char *w, uint16_t len) {
     size_t dl = decode_backslash_escapes(w, len, dec, sizeof dec);
     if (dl < 4) return;
     cmdi_result_t sub;
-    eval_stream(st->rs, dec, dl, &sub, st->depth + 1, true, st->decode_depth);
+    eval_stream(dec, dl, &sub, st->depth + 1, true, st->decode_depth);
     if (sub.score >= 60) {
         st->syntax |= CMDI_SYN_ESCAPE_DECODE;
         merge_sub_result(st, &sub, dec, (uint16_t)dl, "ESCAPE_DECODED_COMMAND");
@@ -654,11 +652,11 @@ static void eval_cmd_word(EvalState *st, const char *w, uint16_t len, uint16_t f
                           uint8_t wobf, bool isvar, const char *raw, uint16_t rawlen);
 
 /* 归一化命令名并查规则表；mkfs.* 折叠为 mkfs；方法式调用取末尾执行原语名 */
-static const CmdiSlot *resolve_cmd_slot(EvalState *st, const char *norm, size_t nl) {
+static const CmdiRule *resolve_cmd_slot(const char *norm, size_t nl) {
     const char *key = norm;
     size_t keylen = nl;
     if (nl > 5 && memcmp(norm, "mkfs.", 5) == 0) { key = "mkfs"; keylen = 4; }
-    const CmdiSlot *slot = cmdi_rs_lookup(st->rs, key, keylen);
+    const CmdiRule *slot = cmdi_rule_lookup(key, keylen);
     if (slot) return slot;
     /* 代码/模板表达式中的方法式调用：`[33:system('...')]`、`obj.popen('...')`，
      * 取末尾函数名为准（仅限代码执行原语白名单，避免把普通带前缀文本当命令） */
@@ -668,19 +666,19 @@ static const CmdiSlot *resolve_cmd_slot(EvalState *st, const char *norm, size_t 
         if (nl <= fl || memcmp(norm + nl - fl, fn, fl) != 0) continue;
         char prev = norm[nl - fl - 1];
         if (prev != ':' && prev != '.' && prev != '=' && prev != '(') continue;
-        slot = cmdi_rs_lookup(st->rs, fn, fl);
+        slot = cmdi_rule_lookup(fn, fl);
         if (slot) return slot;
     }
     return NULL;
 }
 
 /* 命令名还原：返回规则槽位；*name_obf 标记命令名混淆来源 */
-static const CmdiSlot *eval_resolve_cmd(EvalState *st, const char *w, uint16_t len,
+static const CmdiRule *eval_resolve_cmd(EvalState *st, const char *w, uint16_t len,
                                         uint16_t flags, bool splice, bool ansi, bool *name_obf) {
     char norm[64];
     size_t nl = 0;
     if (!normalize_cmd(w, len, norm, sizeof norm, &nl)) return NULL;
-    const CmdiSlot *slot = resolve_cmd_slot(st, norm, nl);
+    const CmdiRule *slot = resolve_cmd_slot(norm, nl);
     if (!slot) return NULL;
     *name_obf = false;
     if (ansi) { *name_obf = true; st->syntax |= CMDI_SYN_ANSI_DECODE; }
@@ -757,7 +755,7 @@ static void eval_unknown_cmd_word(EvalState *st, const char *w, uint16_t len,
     if (is_code_exec_sink(w, len))
         raise_candidate(st, 70, "CODE_EXEC_SINK", w, len, CAT_EXEC_INTERP);
     if (st->escaped && obf_cmd_strong(w, len, flags, wobf))
-        raise_candidate(st, CMDI_PARAM_OBF_CMD(st->hdr),
+        raise_candidate(st, cmdi_cfg.obf_unknown_cmd,
                         "ESCAPED_OBFUSCATED_UNKNOWN_CMD", w, len, CAT_NONE);
 
     /* 规则表外命令：记录未知命令态；后续实参累积敏感证据（系统路径/URL/临时路径），
@@ -794,7 +792,7 @@ static void eval_cmd_word(EvalState *st, const char *w, uint16_t len, uint16_t f
     try_quoted_shell_fragment(st, w, len,
                               (flags & (CMP_WF_DQUOTE | CMP_WF_SQUOTE | CMP_WF_QSPLIT)) != 0);
 
-    const uint32_t feat = st->hdr->feat_flags;
+    const uint32_t feat = cmdi_cfg.feat_flags;
     if ((flags & CMP_WF_WINVAR) && (feat & CMDI_FEAT_WIN_VAR)) st->syntax |= CMDI_SYN_WIN_VAR;
 
     /* 变量拼接 / ANSI 解码后的命令名还原（由特征开关控制） */
@@ -802,7 +800,7 @@ static void eval_cmd_word(EvalState *st, const char *w, uint16_t len, uint16_t f
     bool ansi   = (flags & CMP_WF_ANSI_C) != 0;
     if (cmd_feat_allows(feat, splice, ansi)) {
         bool name_obf = false;
-        const CmdiSlot *slot = eval_resolve_cmd(st, w, len, flags, splice, ansi, &name_obf);
+        const CmdiRule *slot = eval_resolve_cmd(st, w, len, flags, splice, ansi, &name_obf);
         if (slot) {
             start_unit(st, slot, false, name_obf);
             return;
@@ -852,7 +850,7 @@ static void unknown_arg_script(EvalState *st, const char *w, uint16_t len) {
     st->unk_script_next = false;
     if (st->depth >= CMDI_MAX_NEST_DEPTH) return;
     cmdi_result_t sub;
-    eval_stream(st->rs, w, len, &sub, st->depth + 1, true, st->decode_depth);
+    eval_stream(w, len, &sub, st->depth + 1, true, st->decode_depth);
     if (sub.score >= 60) merge_sub_result(st, &sub, w, len, "UNKNOWN_CMD_SCRIPT_ARG");
 }
 
@@ -869,7 +867,7 @@ static void eval_unknown_arg(EvalState *st, const char *w, uint16_t len, bool is
         }
         return;
     }
-    if (st->var_cmd && (st->hdr->feat_flags & CMDI_FEAT_VAR_CMD)) {
+    if (st->var_cmd && (cmdi_cfg.feat_flags & CMDI_FEAT_VAR_CMD)) {
         /* 变量命令需“敏感实参”作证：系统路径 / 执行开关 / URL；
          * 纯变量参数（$x $y 数学式）不构成命令注入证据 */
         uint8_t at = classify_arg(w, len, isvar);
@@ -883,8 +881,8 @@ static void eval_unknown_arg(EvalState *st, const char *w, uint16_t len, bool is
 /* -enc 载荷：base64（UTF-16LE 自动转换）解码后递归检测 */
 static void arg_encoded_payload(EvalState *st, const char *w, uint16_t len) {
     st->pending_decode = false;
-    uint8_t maxd = CMDI_PARAM_DECODE_DEPTH(st->hdr);
-    if (!(st->hdr->feat_flags & CMDI_FEAT_BASE64_ENC) || maxd == 0 || (w[0] == '-' && len > 1))
+    uint8_t maxd = cmdi_cfg.decode_max_depth;
+    if (!(cmdi_cfg.feat_flags & CMDI_FEAT_BASE64_ENC) || maxd == 0 || (w[0] == '-' && len > 1))
         return;
     if (st->decode_depth >= maxd) {
         st->syntax |= CMDI_SYN_DECODE_DEPTH;
@@ -896,15 +894,15 @@ static void arg_encoded_payload(EvalState *st, const char *w, uint16_t len) {
     st->syntax |= CMDI_SYN_BASE64;
     if (st->depth >= CMDI_MAX_NEST_DEPTH) return;
     cmdi_result_t sub;
-    eval_stream(st->rs, dec, dl, &sub, st->depth + 1, true, st->decode_depth + 1);
+    eval_stream(dec, dl, &sub, st->depth + 1, true, st->decode_depth + 1);
     merge_sub_result(st, &sub, w, len, "DECODED_ENCODED_COMMAND");
 }
 
 /* PowerShell 编码命令开关与待解码载荷；返回 true 表示已处理 */
 static bool arg_encoded_block(EvalState *st, const char *w, uint16_t len) {
-    if (st->cur_cat == CAT_EXEC_INTERP && is_powershell(st, st->cur_cmd) &&
+    if (st->cur_cat == CAT_EXEC_INTERP && is_powershell(st->cur_cmd) &&
         is_powershell_encoded_opt(w, len)) {
-        raise_candidate(st, CMDI_PARAM_ENCODED(st->hdr), "ENCODED_POWERSHELL_COMMAND",
+        raise_candidate(st, cmdi_cfg.encoded_score, "ENCODED_POWERSHELL_COMMAND",
                         w, len, CAT_EXEC_INTERP);
         st->pending_decode = true;
         st->pending_script = false;
@@ -923,7 +921,7 @@ static void arg_script_payload(EvalState *st, const char *w, uint16_t len) {
     st->cur_has_script = true;
     if (st->depth < CMDI_MAX_NEST_DEPTH) {
         cmdi_result_t sub;
-        eval_stream(st->rs, w, len, &sub, st->depth + 1, true, st->decode_depth);
+        eval_stream(w, len, &sub, st->depth + 1, true, st->decode_depth);
         merge_sub_result(st, &sub, w, len, "NESTED_SCRIPT_CHAIN");
     } else {
         raise_candidate(st, 130, "NESTED_SCRIPT_DEPTH_LIMIT", w, len, st->cur_cat);
@@ -947,7 +945,7 @@ static bool arg_wrapper_unwrap(EvalState *st, const char *w, uint16_t len,
     char norm[64];
     size_t nl = 0;
     if (!normalize_cmd(w, len, norm, sizeof norm, &nl)) return false;
-    const CmdiSlot *slot = cmdi_rs_lookup(st->rs, norm, nl);
+    const CmdiRule *slot = cmdi_rule_lookup(norm, nl);
     if (!slot || slot->category == CAT_EXEC_DIRECT) return false;
     bool name_obf = isvar || (flags & (CMP_WF_ANSI_C | CMP_WF_QSPLIT)) != 0;
     flush_unit(st);
@@ -971,7 +969,7 @@ static void eval_arg_word(EvalState *st, const char *w, uint16_t len, uint16_t f
     arg_var_expand(st, &w, &len, &flags, &wobf, &isvar, raw, rawlen, vb, sizeof vb);
     if (is_locally_suppressed(w, len, st, wobf)) return;
     if (wobf) st->global_obf |= wobf;
-    if ((flags & CMP_WF_WINVAR) && (st->hdr->feat_flags & CMDI_FEAT_WIN_VAR))
+    if ((flags & CMP_WF_WINVAR) && (cmdi_cfg.feat_flags & CMDI_FEAT_WIN_VAR))
         st->syntax |= CMDI_SYN_WIN_VAR;
 
     /* 语义事实层：管道字面量累积 + 解码器识别（base64/xxd/openssl/内联解码脚本） */
@@ -1035,13 +1033,13 @@ static void ev_keyword(void *ctx, const char *kw, uint16_t len) {
     EvalState *st = (EvalState *)ctx;
     (void)kw; (void)len;
     boundary(st, false);
-    if (st->hdr->feat_flags & CMDI_FEAT_KEYWORDS) st->syntax |= CMDI_SYN_KEYWORD;
+    if (cmdi_cfg.feat_flags & CMDI_FEAT_KEYWORDS) st->syntax |= CMDI_SYN_KEYWORD;
 }
 
 static void ev_assign(void *ctx, const char *text, uint16_t len, uint16_t flags) {
     EvalState *st = (EvalState *)ctx;
     (void)flags;
-    if (st->hdr->feat_flags & CMDI_FEAT_KEYWORDS) st->syntax |= CMDI_SYN_ASSIGN;
+    if (cmdi_cfg.feat_flags & CMDI_FEAT_KEYWORDS) st->syntax |= CMDI_SYN_ASSIGN;
     /* 赋值前缀不占命令位；字面量赋值写入栈上短变量常量表，供后续 $NAME 传播 */
     var_store(st, text, len);
     /* 其值中的命令替换已由解析器递归触发 */
@@ -1067,7 +1065,7 @@ static void ev_heredoc(void *ctx, const char *text, size_t len) {
     if (st->depth >= CMDI_MAX_NEST_DEPTH) return;
     if (len > 8192) len = 8192;
     cmdi_result_t sub;
-    eval_stream(st->rs, text, len, &sub, st->depth + 1, true, st->decode_depth);
+    eval_stream(text, len, &sub, st->depth + 1, true, st->decode_depth);
     if (sub.score >= 60)
         merge_sub_result(st, &sub, text, (uint16_t)len, "HEREDOC_SCRIPT");
 }
@@ -1081,7 +1079,7 @@ static void ev_redirect(void *ctx, const char *w, uint16_t len, uint16_t flags, 
     if (op == CMP_RD_HERE_STR && st->cur_cmd && st->cur_cat == CAT_EXEC_INTERP) {
         if (st->depth < CMDI_MAX_NEST_DEPTH) {
             cmdi_result_t sub;
-            eval_stream(st->rs, w, len, &sub, st->depth + 1, true, st->decode_depth);
+            eval_stream(w, len, &sub, st->depth + 1, true, st->decode_depth);
             if (sub.score >= 60) merge_sub_result(st, &sub, w, len, "HERESTRING_SCRIPT");
         }
         return;
@@ -1130,15 +1128,13 @@ static bool sole_token_input(const char *s, size_t len) {
     return true;
 }
 
-static void eval_stream(const cmdi_ruleset_t *rs, const char *s, size_t len,
+static void eval_stream(const char *s, size_t len,
                         cmdi_result_t *out, int depth, bool force_escaped, int decode_depth) {
     memset(out, 0, sizeof *out);
-    if (!rs || !s || len == 0) return;
+    if (!s || len == 0) return;
 
     EvalState st;
     memset(&st, 0, sizeof st);
-    st.rs = rs;
-    st.hdr = cmdi_hdr(rs);
     st.out = out;
     st.depth = depth;
     st.decode_depth = decode_depth;
@@ -1187,7 +1183,7 @@ static void quote_breakout_merge(cmdi_result_t *out, const cmdi_result_t *sub) {
     score_to_level(out);
 }
 
-static void eval_quote_breakout(const cmdi_ruleset_t *rs, const char *s, size_t len, cmdi_result_t *out) {
+static void eval_quote_breakout(const char *s, size_t len, cmdi_result_t *out) {
     size_t i = 0;
     int tried = 0;
     /* 候选位置上限 8：每个候选对后缀重扫一次（O(n)），防止重复引号输入退化为 O(k*n) CPU 放大；
@@ -1203,19 +1199,19 @@ static void eval_quote_breakout(const cmdi_ruleset_t *rs, const char *s, size_t 
         if (quote_breakout_meta(s, len, j)) {
             tried++;
             cmdi_result_t sub;
-            eval_stream(rs, s + j, len - j, &sub, 1, true, 0);
+            eval_stream(s + j, len - j, &sub, 1, true, 0);
             quote_breakout_merge(out, &sub);
         }
         i++;
     }
 }
 
-void cmdi_eval(const cmdi_ruleset_t *rs, const char *input, size_t len, cmdi_result_t *out) {
+void cmdi_eval(const char *input, size_t len, cmdi_result_t *out) {
     if (!out) return;
-    if (!rs || !input || len == 0) { memset(out, 0, sizeof *out); return; }
-    eval_stream(rs, input, len, out, 0, false, 0);
+    if (!input || len == 0) { memset(out, 0, sizeof *out); return; }
+    eval_stream(input, len, out, 0, false, 0);
     if (out->score < SCORE_HIGH && scan_has_escapement(input, len))
-        eval_quote_breakout(rs, input, len, out);
+        eval_quote_breakout(input, len, out);
 }
 
 const char *cmdi_level_name(cmdi_level_t level) {

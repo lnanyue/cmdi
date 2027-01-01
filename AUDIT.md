@@ -1,6 +1,6 @@
 # 审查报告：`cmdi_v2_shell.md`（V2 命令注入检测引擎）
 
-> **范围说明（V3.6.0，2027-01-01）**：本仓库按“只做引擎”收敛，已移除 HTTP 适配层（`waf/`）、检测服务（`service/`）与 HTTP 基准（`benchmark/`）；以下涉及这些组件的内容为历史记录，当前仓库仅保留引擎库、CLI、`demo/`、规则与自建语料评测。
+> **范围说明（V4.0.0，2027-01-01）**：本仓库按“只做引擎 + 规则即代码”收敛：已移除 HTTP 适配层（`waf/`）、检测服务（`service/`）与 HTTP 基准（`benchmark/`）；规则不再以 YAML/二进制规则包分发，437 条规则表与评分配置改为 C 表项直接编译进引擎（`src/cmdi_rules_data.c`）。以下涉及这些组件或旧规则包的内容为历史记录，当前仓库仅保留引擎库、CLI、`demo/`、自测用例与自建语料评测。
 
 审查对象：原始设计文档 `cmdi_v2_shell.md`（架构说明 + `cmdi_v2.c` 完整代码，432 条规则声明 / 7 条 demo 规则）。
 审查方法：逐行静态审查 → 原文代码原样抽取为 `baseline/doc_original.inc` 编译运行 → 自建标注语料（292 条）对照评测 → 修复版 ASan/UBSan + 30 万次随机 fuzz。
@@ -152,3 +152,10 @@ V3 按 `ROADMAP.md` §3 完成：解析器独立为 `src/cmdi_parser.c`（手写
 - V3.1 误报修复：① 简单命令内部的 `(` 不再当作子壳（仅 list 层命令位/分隔符后生效，函数定义 `name()` 保留；cmd `for /f in ('cmd')` 单独按方言处理）；② 引号词以 `:` 结尾（代码标签/映射键）不再触发未知混淆命令 110；③ `/etc` 元数据文件不计敏感路径档位（凭据/持久化文件仍计 80 分档）。
 - 修复的残余面：§5 中“八进制 ANSI-C / 变量拼命令名 / `-enc` 载荷内容 / Windows `%var:~i,j%`·`!var!`·`for /f` / 复合语句保留字被当参数漏检”均已覆盖（对照 `CMDI_FEAT_*` 与 `CMDI_SYN_*`）。
 - 仍保留：§5 表中未加粗的项（上层编码归一化、`${PATH:0:1}` 子串、`printf` 运行期构造、`call` 二次展开、裸弱命令、参数名/上下文策略、单 Token 511 B 前缀查表）。
+
+## 附：V4.0.0 规则即代码（2027-01-01）
+
+- **动机**：规则规模稳定（437 条）、部署形态单一，YAML → 二进制 blob → 运行期加载/校验/CRC 链路带来额外构建步骤、文件分发与失败面（fail-closed 加载、热更新句柄生命周期）而无对应收益；改用“规则即代码”。
+- **实现**：`src/cmdi_rules_data.c` 以 C 表项定义 437 条命令规则（`name/base/category/weight[ARG_*]`）与评分配置 `cmdi_cfg`（`feat_flags/weight_lut/adj_matrix/obf_unknown_cmd/redirect_base/encoded_score/decode_max_depth`）；`src/cmdi_rules.c` 提供按名称二分查表与 `cmdi_info()`；删除 `src/cmdi_ruleset.c`、`rules/rules.yaml`、`rules/cmdi_rules.blob`、`tools/rulec.py`。
+- **API 收敛**：`cmdi_eval(input, len, out)`、`cmdi_info()`、`cmdi_level_name()`、`cmdi_version()`、`cmdi_api_version()` 共 5 个导出符号；移除规则集句柄、加载/释放与状态码接口（API 版本 5，版本 4.0.0）。
+- **兼容性**：检测语义与规则内容逐条等价（由原 YAML 导出生成）；自测 61 条、`make eval` 指标与 V3.6.0 一致（TPR 170/170、FPR 0/122、adv 35/35、hard 0/90），延迟 ~0.47 µs/eval。

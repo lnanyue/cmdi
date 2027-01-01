@@ -1,35 +1,8 @@
 /*
- * cmdi_internal.h — 引擎与规则集之间的内部契约（不对外安装）
+ * cmdi_internal.h — 引擎内部契约（不对外安装）：类别/参数类型/特性位与规则表结构
  *
- * 规则包 Flat Binary Blob 布局（小端宿主；多字节字段均为 uint32_t，天然 4 字节对齐）：
- *   偏移 0     CmdiHeader (308 B)
- *   偏移 312   CmdiSlot[slot_count]（每条 16 B）
- *   偏移 X     String Pool（str_size B，含末尾 '\0' 填充）
- *   total_size = ALIGN8(X)
- *
- * CmdiHeader:
- *   0x00 magic          0x32564D43 ("CMV2")
- *   0x04 format_version 3
- *   0x08 flags          0（保留，必须为 0）
- *   0x0C rule_count     规则条数
- *   0x10 total_size     整个 blob 字节数（必须等于加载长度）
- *   0x14 checksum       CRC32(整个 blob，但本字段 4 字节按 0 计)
- *   0x18 hash_mask      槽数 = hash_mask + 1（2^n - 1）
- *   0x1C hash_off       槽表在 blob 中的偏移
- *   0x20 str_off        字符串池偏移
- *   0x24 str_size       字符串池长度（含 NUL）
- *   0x28 feat_flags     语法/方言评分特性开关（CMDI_FEAT_* 位图，v3 起启用）
- *   0x2C syntax_params  评分配置（4 字节，见 CMDI_PARAM_* 宏）
- *   0x30 weight_lut[4]  2-bit 档位(0..3) -> 分值
- *   0x34 adj_matrix[16][16] 类别有向邻接矩阵（prev -> cur 加分）
- *
- * CmdiSlot (16 B):
- *   0x00 hash       FNV-1a 32（0 保留表示空槽）；与命令名全串比对，碰撞仅多探测一次
- *   0x04 str_off    相对字符串池起点的偏移
- *   0x08 arg_2bit   16 种参数类型 × 2-bit 档位
- *   0x0C str_len    命令名长度（1..63，ASCII 小写）
- *   0x0E base_score 命令基础分
- *   0x0F category   函数类别 (0..15)
+ * 规则即代码：规则表（cmdi_rules_data.c）直接编译进引擎库，无外部规则包/运行期加载；
+ * 查表实现位于 cmdi_rules.c（按命令名二分查找）。
  */
 #ifndef CMDI_INTERNAL_H
 #define CMDI_INTERNAL_H
@@ -40,7 +13,6 @@
 #define CMDI_NUM_CATEGORIES 16
 #define CMDI_STANDALONE_DIV  4      /* 无前置分隔符的首命令基础分折扣 */
 #define CMDI_MAX_NEST_DEPTH  4      /* 脚本串递归解析深度 */
-#define CMDI_MAX_BLOB_SIZE   (16u * 1024u * 1024u) /* 规则包大小上限（防超大输入截断/内存耗尽） */
 #define CMDI_WBUF            512    /* 单 Token 解码缓冲 */
 
 /* 函数类别 (0..15) */
@@ -59,9 +31,8 @@ enum {
     CAT_ENV         = 11 /* export/set/source/alias */
 };
 
-/* 参数类型 (0..15)，对应 2-bit 权重表槽位 */
+/* 参数类型 (0..7)，同时作为 CmdiRule.weight[] 的下标 */
 enum {
-    /* 0 保留（原 ARG_NONE，未使用；保持 2-bit 槽位编号与规则包兼容） */
     ARG_PLAIN    = 1, /* 普通单词/数字 */
     ARG_PATH_SYS = 2, /* /etc/ /bin/ /proc/ /dev/tcp/ C:\Windows ... */
     ARG_OPT_EXEC = 3, /* -c -e -d --decode /c /k -rf 等高危开关 */
@@ -81,7 +52,7 @@ enum {
 #define OBF_DEPTH_DOS    (1u << 6)
 #define OBF_BRACE_EXPAND (1u << 7)
 
-/* v3 语法/评分特性开关（规则包头 feat_flags） */
+/* 语法/评分特性开关 */
 #define CMDI_FEAT_WIN_VAR      (1u << 0)  /* %VAR% / %VAR:~i,j% / !VAR! 变量切分 */
 #define CMDI_FEAT_ANSI_DECODE  (1u << 1)  /* $'...' 解码后命令名还原（hex/八进制） */
 #define CMDI_FEAT_BASE64_ENC   (1u << 2)  /* powershell -enc 载荷 base64/UTF-16LE 解码递归 */
@@ -90,64 +61,32 @@ enum {
 #define CMDI_FEAT_KEYWORDS     (1u << 5)  /* 复合语句保留字/赋值前缀文法处理 */
 #define CMDI_FEAT_ALL          (0x3Fu)
 
-/* syntax_params 字节布局（小端）：
- *   byte0  obf_unknown_cmd  未知命令 + 强混淆证据（引号拆分/ANSI-C/短纯字母转义）分值
- *   byte1  redirect_base    仅重定向敏感目标（无命令）时的基础分
- *   byte2  encoded_score    powershell -enc / -EncodedCommand 直接判定分
- *   byte3  decode_max_depth 编码载荷递归解码最大深度（0 关闭）
- */
-#define CMDI_PARAM_OBF_CMD(h)       ((uint8_t)((h)->syntax_params & 0xFFu))
-#define CMDI_PARAM_REDIR_BASE(h)    ((uint8_t)(((h)->syntax_params >> 8) & 0xFFu))
-#define CMDI_PARAM_ENCODED(h)       ((uint8_t)(((h)->syntax_params >> 16) & 0xFFu))
-#define CMDI_PARAM_DECODE_DEPTH(h)  ((uint8_t)(((h)->syntax_params >> 24) & 0xFFu))
-
+/* 单条规则（规则即代码：见 cmdi_rules_data.c 的 437 条表项） */
 typedef struct {
-    uint32_t magic;
-    uint32_t format_version;
-    uint32_t flags;
-    uint32_t rule_count;
-    uint32_t total_size;
-    uint32_t checksum;
-    uint32_t hash_mask;
-    uint32_t hash_off;
-    uint32_t str_off;
-    uint32_t str_size;
-    uint32_t feat_flags;
-    uint32_t syntax_params;
-    uint8_t  weight_lut[4];
-    uint8_t  adj_matrix[CMDI_NUM_CATEGORIES][CMDI_NUM_CATEGORIES];
-} CmdiHeader;
+    const char *name;      /* 命令名（小写 ASCII，NUL 结尾） */
+    uint8_t     name_len;  /* 命令名长度（由 sizeof(name)-1 编译期求得） */
+    uint8_t     base;      /* 基础分 0..100 */
+    uint8_t     category;  /* CAT_* */
+    uint8_t     weight[8]; /* 按 ARG_* 索引的参数档位 0..3（0=无） */
+} CmdiRule;
 
+/* 评分配置（原规则包头字段，现为代码常量） */
 typedef struct {
-    uint32_t hash;
-    uint32_t str_off;
-    uint32_t arg_2bit;
-    uint16_t str_len;
-    uint8_t  base_score;
-    uint8_t  category;
-} CmdiSlot;
+    uint32_t feat_flags;                              /* CMDI_FEAT_* 位图 */
+    uint8_t  weight_lut[4];                           /* 档位 0..3 -> 加分 */
+    uint8_t  adj_matrix[CMDI_NUM_CATEGORIES][CMDI_NUM_CATEGORIES]; /* prev -> cur 加分 */
+    uint8_t  obf_unknown_cmd;                         /* 未知命令 + 强混淆证据分值 */
+    uint8_t  redirect_base;                           /* 仅重定向敏感目标基础分 */
+    uint8_t  encoded_score;                           /* -enc/-EncodedCommand 判定分 */
+    uint8_t  decode_max_depth;                        /* 编码载荷递归解码最大深度 */
+} CmdiConfig;
 
-_Static_assert(sizeof(CmdiHeader) == 308, "CmdiHeader layout must match rules/README + rulec.py");
-_Static_assert(sizeof(CmdiSlot) == 16, "CmdiSlot must stay 16 bytes");
+/* 规则表与评分配置定义于 cmdi_rules_data.c */
+extern const CmdiRule cmdi_rules_table[];
+extern const uint32_t cmdi_rules_count;
+extern const CmdiConfig cmdi_cfg;
 
-/* 规则集对象：只读 blob（size 为实际 blob 字节数） */
-struct cmdi_ruleset {
-    uint32_t size;
-    _Alignas(8) uint8_t blob[];
-};
-
-static inline const CmdiHeader *cmdi_hdr(const cmdi_ruleset_t *rs) {
-    return (const CmdiHeader *)rs->blob;
-}
-static inline const CmdiSlot *cmdi_slots(const cmdi_ruleset_t *rs) {
-    return (const CmdiSlot *)(rs->blob + cmdi_hdr(rs)->hash_off);
-}
-static inline const char *cmdi_pool(const cmdi_ruleset_t *rs) {
-    return (const char *)(rs->blob + cmdi_hdr(rs)->str_off);
-}
-
-/* 规则集职责：在槽表里按“已归一化小写命令名”查表（线性探测，命中需全串比对）。
- * 实现位于 cmdi_ruleset.c；返回 NULL 表示未收录。 */
-const CmdiSlot *cmdi_rs_lookup(const cmdi_ruleset_t *rs, const char *name, size_t len);
+/* 按已归一化的小写命令名二分查表；返回 NULL 表示未收录（实现位于 cmdi_rules.c） */
+const CmdiRule *cmdi_rule_lookup(const char *name, size_t len);
 
 #endif /* CMDI_INTERNAL_H */

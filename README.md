@@ -211,7 +211,9 @@ V3 已覆盖：八进制 ANSI-C（`$'\143\141\164'`）、变量拼命令名（`c
 - GraphQL 查询文档排除；无 Content-Type 时 JSON 嗅探；参数/值/体均有界（`max_body=256 KiB`、`max_params=256`、值缓冲 2×4 KiB），**零 malloc**；
 - 结果 `cmdi_http_result_t` 给出总分/等级/拦截告警位/最高分参数名/来源/命中命令/解码层数/截断位图。
 
-### 9.2 可部署检测服务（`service/cmdi_wafd.c`）
+### 9.2 参考集成服务（`service/cmdi_wafd.c`，非产品化目标）
+
+> 定位：验证引擎库 + WAF 适配层可集成的最小 HTTP 服务与端到端测试夹具。**不作为产品化目标**——TLS、管理鉴权、集群/HA、灰度/旁路、配置编排等不在本项目范围。
 - 固定工作线程池 + 有界队列（默认 8 线程/队列 1024，队满 503）；每连接缓冲有界（`max_body + 64 KiB`），`SO_RCVTIMEO/SNDTIMEO` 超时保护；
 - 支持 `Content-Length` 与 `Transfer-Encoding: chunked`（有界去分块）请求；拦截返回 403 JSON（含 score/reason/param/cmd），告警透传并可反代到后端（`-b host:port`）；
 - 管理面：`GET /metrics`（Prometheus 文本：请求/拦截/告警/错误/耗时直方图/2xx/4xx/5xx/重载次数）、`GET /healthz`（版本/API/规则数/blob 大小/checksum）；

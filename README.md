@@ -26,7 +26,7 @@
 
 | 职责 | 位置 | 说明 |
 | :--- | :--- | :--- |
-| 公共 API | `include/cmdi.h` | 求值、引擎信息、等级/版本字符串（5 个导出符号）；结果结构含 `syntax` 诊断位图 |
+| 公共 API | `include/cmdi.h` | 极简判定 `cmdi_check`、完整诊断 `cmdi_eval`、统计 `cmdi_stats`、信息/版本（8 个导出符号）；结果结构含 `syntax` 诊断位图 |
 | 文法解析器 | `src/cmdi_parser.c` + `src/cmdi_parser.h` | 手写词法状态机 + 递归下降（`script → list → pipeline → simple`）；只产出语义回调事件，不计分、不感知规则、零 malloc |
 | 检测引擎 | `src/cmdi_engine.c` + `src/cmdi_classify.c` + `src/cmdi_decode.c`（私有契约 `src/cmdi_eval.h`） | 求值状态机/评分、词级分类与判据、混淆解码（base64/UTF-16LE/反斜杠转义/元字符扫）；不读文件、不 `malloc` |
 | **规则即代码** | `src/cmdi_rules_data.c` + `src/cmdi_rules.c` | 437 条规则表与评分配置（C 表项）+ 按命令名二分查表；随引擎库编译 |

@@ -1,17 +1,15 @@
 /*
- * cmdi.h — 命令注入检测引擎 V3.5.2 公共 API（稳定接口，不含规则数据、协议层与 CLI）
+ * cmdi.h — 命令注入检测引擎 V3.6.0 公共 API（稳定接口，不含规则数据、协议层与 CLI）
  *
- * 职责边界：本库只检测“单条 shell 命令串”这一检测对象（纯命令检查）。
- *   HTTP 请求解析、URL/JSON/multipart 取参、协议解码、分块/压缩处理均不属于引擎库，
- *   属于调用方 WAF 框架（协议/上下文层）；参考适配层位于 waf/cmdi_http.h + libcmdi_http.a。
+ * 职责边界：本仓库只做命令注入检测引擎，只检测“单条待检查文本”这一对象（纯命令检查）。
+ *   HTTP 请求解析、URL/JSON/multipart 取参、协议解码、分块/压缩处理等属调用方职责，
+ *   不包含在本引擎库内。
  *
  * 分层：
  *   cmdi_parser.c   词法 + 递归下降语法解析（Shell 文法子集 + cmd/PowerShell 方言；只产出事件，不计分）
  *   cmdi_engine.c   检测引擎（语义特征 + 参数定级 + 邻接链评分），不感知规则如何生成，无 IO、热路径零分配
  *   cmdi_ruleset.c  规则集：二进制规则包(Flat Blob v3)的加载、CRC/布局/特性位校验、命令查表
  *   cmdi_cli.c      独立命令行工具（仅链接上述静态库；不属于引擎库）
- *   waf/            WAF 框架适配层（HTTP/1.x 取参与解码参考实现，可选；不编入引擎库）
- *   service/        cmdi_wafd：基于引擎库 + 适配层的检测/拦截服务（独立可执行，参考集成形态）
  *   rules/          规则源文件（人维护的 YAML）-> tools/rulec.py 编译 -> 二进制 .blob（运行期加载）
  *
  * 线程模型：规则集对象 cmdi_ruleset_t 构建/加载后只读，可跨线程共享；
@@ -36,7 +34,7 @@ extern "C" {
 
 #define CMDI_RULESET_MAGIC           0x32564D43u  /* "CMV2" */
 #define CMDI_RULESET_FORMAT_VERSION  3u            /* v3：新增语法/方言特性开关与评分配置字段 */
-#define CMDI_VERSION_STRING          "3.5.2"       /* 引擎库语义化版本（纯命令检测内核，不含协议层） */
+#define CMDI_VERSION_STRING          "3.6.0"       /* 引擎库语义化版本（纯命令检测内核，不含协议层） */
 #define CMDI_API_VERSION             4u            /* 公共 ABI 版本（cmdi.h 不兼容变更时递增） */
 
 /* 语法/特征命中位图（cmdi_result_t.syntax） */
@@ -95,7 +93,7 @@ typedef enum {
     CMDI_ERR_CHECKSUM = 7,  /* CRC32 不匹配 */
     CMDI_ERR_CONTENT = 8,   /* 槽表内容非法（哈希不符/非法字符/空槽数不符） */
     CMDI_ERR_ALLOC = 9,     /* 内存分配失败 */
-    CMDI_ERR_HTTP = 10      /* 保留：上层协议适配器（waf/cmdi_http.h）的非法 HTTP 报文状态码 */
+    CMDI_ERR_HTTP = 10      /* 保留：历史协议适配层状态码（引擎不会返回，保持 ABI 稳定） */
 } cmdi_status_t;
 
 /* 不透明规则集句柄（内部持有规则包副本，加载后可释放输入缓冲） */
@@ -122,7 +120,7 @@ CMDI_API void cmdi_eval(const cmdi_ruleset_t *rs, const char *input, size_t len,
 /* 辅助：名称字符串 */
 CMDI_API const char *cmdi_level_name(cmdi_level_t level);
 CMDI_API const char *cmdi_status_str(cmdi_status_t st);
-CMDI_API const char *cmdi_version(void);      /* "3.5.2" */
+CMDI_API const char *cmdi_version(void);      /* "3.6.0" */
 CMDI_API uint32_t    cmdi_api_version(void);  /* 4 */
 
 #ifdef __cplusplus

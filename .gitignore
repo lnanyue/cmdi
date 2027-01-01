@@ -11,5 +11,3 @@ build/
 *.plist
 *.log
 
-# third-party benchmark raw outputs (BlazeHTTP samples are GPL-3.0, eval-only)
-benchmark/results/

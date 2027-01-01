@@ -113,6 +113,6 @@ layout: header=308B slot_table=16384B string_pool=2392B pad=0B
 ```
 
 - 延迟基准（300,000 次评估，语料混合长度）：
-  - fixed V3  ：`payloads=292 iters=300000 total=135.081 ms  avg=450.3 ns/eval  sink=20323297`（450.3 ns/eval）
-  - baseline ：`payloads=290 iters=300000 total=28.874 ms  avg=96.2 ns/eval  sink=9802522`（96.2 ns/eval，已排除会死循环的超长 Token 样本）
+  - fixed V3  ：`payloads=292 iters=300000 total=129.730 ms  avg=432.4 ns/eval  sink=20323297`（432.4 ns/eval）
+  - baseline ：`payloads=290 iters=300000 total=28.273 ms  avg=94.2 ns/eval  sink=9802522`（94.2 ns/eval，已排除会死循环的超长 Token 样本）
   - 说明：baseline 内置规则仅 7 条、哈希槽 64；fixed 为 437 条规则、1024 槽，仍为常数时间查表。

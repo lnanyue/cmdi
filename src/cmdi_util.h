@@ -1,8 +1,8 @@
 /*
- * cmdi_util.h — 字节级纯函数小工具（头文件内联；引擎库与 WAF 适配层共用，非公共 API）
+ * cmdi_util.h — 字节级纯函数小工具（头文件内联；引擎库内部共用，非公共 API）
  *
  * 仅 ASCII 语义、无状态、无分配。统一提供大小写折叠、十六进制/Base64 数字值与
- * 大小写不敏感子串查找，避免 parser/decode/classify 与 waf/cmdi_http.c 各维护一份实现。
+ * 大小写不敏感子串查找，避免 parser/decode/classify 各维护一份实现。
  */
 #ifndef CMDI_UTIL_H
 #define CMDI_UTIL_H

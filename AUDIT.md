@@ -1,5 +1,7 @@
 # 审查报告：`cmdi_v2_shell.md`（V2 命令注入检测引擎）
 
+> **范围说明（V3.6.0，2027-01-01）**：本仓库按“只做引擎”收敛，已移除 HTTP 适配层（`waf/`）、检测服务（`service/`）与 HTTP 基准（`benchmark/`）；以下涉及这些组件的内容为历史记录，当前仓库仅保留引擎库、CLI、`demo/`、规则与自建语料评测。
+
 审查对象：原始设计文档 `cmdi_v2_shell.md`（架构说明 + `cmdi_v2.c` 完整代码，432 条规则声明 / 7 条 demo 规则）。
 审查方法：逐行静态审查 → 原文代码原样抽取为 `baseline/doc_original.inc` 编译运行 → 自建标注语料（292 条）对照评测 → 修复版 ASan/UBSan + 30 万次随机 fuzz。
 审查日期：2026-12-26。编译器：Apple clang 21.0.0（`-O2 -std=c11 -Wall -Wextra`）。

@@ -1,17 +1,16 @@
 /*
- * cmdi_cli.c — 命令行工具（独立可执行，不属于引擎库；使用 include/cmdi.h 公共 API，
- *              --http/--fuzz-http 模式额外链接 WAF 适配层 include/cmdi_http.h + libcmdi_http.a）
+ * cmdi_cli.c — 命令行工具（独立可执行，仅链接引擎静态库；使用 include/cmdi.h 公共 API）
  *
  * 规则包为独立文件，运行期通过 -r <blob> 或环境变量 CMDI_RULES_BLOB 指定（默认 rules/cmdi_rules.blob）。
  */
 #define _POSIX_C_SOURCE 200809L
+#include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #include "cmdi.h"
-#include "cmdi_http.h"
 
 #define DEFAULT_BLOB "rules/cmdi_rules.blob"
 
@@ -448,86 +447,6 @@ static int run_fuzz(const char *blob_path, long iters) {
     return 0;
 }
 
-/* ==================== 模式：HTTP 请求检测（原始 HTTP/1.x 报文） ==================== */
-static int run_http(const char *blob_path, const char *path) {
-    cmdi_ruleset_t *rs = load_rules(blob_path);
-    if (!rs) return 1;
-    size_t len = 0;
-    unsigned char *req = read_whole_file(path, &len);
-    if (!req) { fprintf(stderr, "read %s failed\n", path); cmdi_ruleset_free(rs); return 1; }
-    cmdi_http_opts_t o;
-    cmdi_http_opts_default(&o);
-    cmdi_http_result_t r;
-    cmdi_status_t st = cmdi_http_inspect(rs, (const char *)req, len, &o, &r);
-    if (st != CMDI_OK) {
-        fprintf(stderr, "http inspect %s failed: %s\n", path, cmdi_status_str(st));
-        free(req); cmdi_ruleset_free(rs); return 1;
-    }
-    printf("http score=%u level=%s blocked=%u warned=%u params=%u scanned=%u warn=%u block=%u "
-           "src=%s param=%s reason=%s cmd=%s obf=0x%02x syn=0x%04x trunc=0x%02x layers=%u\n",
-           r.score, cmdi_level_name(r.level), r.blocked, r.warned, r.params_total, r.params_scanned,
-           r.hits_warn, r.hits_block, cmdi_http_src_name(r.top_source),
-           r.top_param[0] ? r.top_param : "-", r.top_reason ? r.top_reason : "-",
-           r.top_cmd[0] ? r.top_cmd : "-", r.top_obfusc, r.top_syntax, r.truncated,
-           r.decode_layers_used);
-    free(req);
-    cmdi_ruleset_free(rs);
-    return 0;
-}
-
-static int run_fuzz_http(const char *blob_path, long iters) {
-    static const char ALPHA[] = "abcdehiklmnorstuvwxyzAC0123 ;|&$()`'\"\\<>\t\n{}[]*?=:/.-_%^@!+";
-    static const char *const CTYPES[] = {
-        "application/x-www-form-urlencoded", "application/json",
-        "multipart/form-data; boundary=XyZ", "text/plain", ""
-    };
-    cmdi_ruleset_t *rs = load_rules(blob_path);
-    if (!rs) return 1;
-    uint64_t sink = 0;
-    char buf[4096];
-    for (long it = 0; it < iters; it++) {
-        size_t n;
-        if ((it & 3) == 0) {
-            /* 纯随机字节（含 NUL/高位字节） */
-            n = (size_t)(xorshift64() % 2048);
-            for (size_t i = 0; i < n; i++) buf[i] = (char)(xorshift64() & 0xFF);
-        } else {
-            /* 结构化模板 + 随机字段 */
-            size_t o = 0;
-            static const char *const METHODS[] = {"GET", "POST", "PUT"};
-            o += (size_t)snprintf(buf + o, sizeof buf - o, "%s /p?", METHODS[xorshift64() % 3]);
-            size_t qn = (size_t)(xorshift64() % 80);
-            if (o + qn + 256 < sizeof buf) {
-                for (size_t i = 0; i < qn; i++) buf[o++] = ALPHA[xorshift64() % (sizeof(ALPHA) - 1)];
-                if (ALPHA[xorshift64() % 16] != ';') buf[o++] = '='; /* 随机制造键值/畸形 */
-            }
-            o += (size_t)snprintf(buf + o, sizeof buf - o, " HTTP/1.1\r\nHost: x\r\nContent-Type: %s\r\nCookie: a=",
-                                  CTYPES[xorshift64() % 5]);
-            size_t cn = (size_t)(xorshift64() % 40);
-            if (o + cn + 64 < sizeof buf) {
-                for (size_t i = 0; i < cn; i++) buf[o++] = ALPHA[xorshift64() % (sizeof(ALPHA) - 1)];
-            }
-            n = o;
-            if ((it & 7) == 1) {
-                o += (size_t)snprintf(buf + o, sizeof buf - o, "\r\n\r\n");
-                size_t bn = (size_t)(xorshift64() % 200);
-                for (size_t i = 0; i < bn && o < sizeof buf - 1; i++) buf[o++] = ALPHA[xorshift64() % (sizeof(ALPHA) - 1)];
-                n = o;
-            }
-        }
-        cmdi_http_opts_t opt;
-        cmdi_http_opts_default(&opt);
-        opt.decode_layers = (uint8_t)(1 + (xorshift64() % 3));
-        opt.inspect_headers = (uint8_t)(xorshift64() & 1);
-        opt.inspect_path = (uint8_t)(xorshift64() & 1);
-        cmdi_http_result_t r;
-        if (cmdi_http_inspect(rs, buf, n, &opt, &r) == CMDI_OK) sink += r.score;
-    }
-    printf("http-fuzz iters=%ld ok sink=%llu\n", iters, (unsigned long long)sink);
-    cmdi_ruleset_free(rs);
-    return 0;
-}
-
 static void usage(const char *argv0) {
     fprintf(stderr,
             "usage: %s [-r <rules.blob>] <mode>\n"
@@ -536,13 +455,11 @@ static void usage(const char *argv0) {
             "  %s [-r blob] -e <payload>        # 单条评估（支持 \\n \\t \\\\ 转义）\n"
             "  %s [-r blob] -f <corpus.tsv> [-v]# 批量评估\n"
             "  %s [-r blob] -b <corpus.tsv> <N> # 延迟基准\n"
-            "  %s [-r blob] --http <request>    # 原始 HTTP/1.x 请求检测\n"
             "  %s [-r blob] --fuzz <N>          # 随机输入 + 规则包加载器模糊测试\n"
-            "  %s [-r blob] --fuzz-http <N>     # HTTP 上下文层模糊测试\n"
             "  %s --version                     # 版本\n"
             "规则包默认路径：$CMDI_RULES_BLOB 或 %s\n"
             "自测用例默认路径：$CMDI_SELFTEST_TSV 或规则包同目录的 selftest.tsv\n",
-            argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, DEFAULT_BLOB);
+            argv0, argv0, argv0, argv0, argv0, argv0, argv0, argv0, DEFAULT_BLOB);
 }
 
 /* 无参数模式（--selftest / --info / --version）；未匹配返回 -1 */
@@ -556,7 +473,7 @@ static int dispatch_simple(const char *blob_path, const char *mode) {
     return -1;
 }
 
-/* 带参数模式（-e / -f / -b / --http / --fuzz / --fuzz-http）；未匹配或参数不足返回 -1 */
+/* 带参数模式（-e / -f / -b / --fuzz）；未匹配或参数不足返回 -1 */
 static int dispatch_arg(const char *blob_path, int argc, char **argv, int i) {
     if (i + 1 >= argc) return -1;
     const char *mode = argv[i];
@@ -565,9 +482,7 @@ static int dispatch_arg(const char *blob_path, int argc, char **argv, int i) {
         return run_tsv(blob_path, argv[i + 1], i + 2 < argc && strcmp(argv[i + 2], "-v") == 0);
     if (strcmp(mode, "-b") == 0 && i + 2 < argc)
         return run_bench(blob_path, argv[i + 1], atol(argv[i + 2]));
-    if (strcmp(mode, "--http") == 0) return run_http(blob_path, argv[i + 1]);
     if (strcmp(mode, "--fuzz") == 0) return run_fuzz(blob_path, atol(argv[i + 1]));
-    if (strcmp(mode, "--fuzz-http") == 0) return run_fuzz_http(blob_path, atol(argv[i + 1]));
     return -1;
 }
 

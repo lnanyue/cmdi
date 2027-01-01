@@ -1,5 +1,7 @@
 # cmdi — 高性能命令注入检测引擎（V4.0.0，规则即代码）
 
+[![CI](https://github.com/lnanyue/cmdi/actions/workflows/ci.yml/badge.svg)](https://github.com/lnanyue/cmdi/actions/workflows/ci.yml)
+
 `cmdi` 是一个纯 C11 的命令注入检测引擎：输入**单条待检查文本**（参数值、脚本片段或命令串），输出风险分、等级、命中原因与语法诊断位图。
 
 **本仓库只做引擎**：不包含 HTTP 协议解析、WAF 适配层、HTTP 检测服务或压测工具；请求取参、URL/JSON/Unicode 解码、分块/压缩处理等均由调用方（WAF/网关/应用）完成。
@@ -44,7 +46,7 @@ cmdi/
 ├── tools/                   # make_corpus.py、eval.py、extract_baseline.py
 ├── baseline/                # 原文代码（仅用于对照评测）
 ├── corpus/                  # 标注语料（corpus.tsv / syntax_adv.tsv / benign_hard.tsv）
-├── results/                 # report.md / metrics.json / base.tsv / fixed.tsv
+├── results/                 # make eval 产物（metrics.json / report.md；不入库，CI 门禁消费）
 ├── AUDIT.md ASSESSMENT.md ROADMAP.md
 └── Makefile
 ```
@@ -56,6 +58,7 @@ make all            # 生成 libcmdi.a/.dylib（引擎，含编译进库的规�
 make demo           # 编译并运行演示程序 demo/cmdi_demo.c（内置 10 条用例）
 make test           # CLI --selftest（61）+ --info + demo 冒烟
 make eval           # 基线对照 + 语法对抗 + 困难正常样本评测，刷新 results/
+make gate           # 质量门禁：圈复杂度 <= 16 + 评测指标断言（CI 同款）
 make example        # 编译并运行最小集成示例 examples/quickstart.c
 make asan           # ASan/UBSan：自测 + 全语料 + 30 万 fuzz
 make install        # 安装引擎库/共享库/cmdi.h/pkg-config/CLI/自测用例（PREFIX 可配）

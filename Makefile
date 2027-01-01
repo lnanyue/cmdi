@@ -34,7 +34,7 @@ endif
 
 LIB_CFLAGS := $(CFLAGS) -fPIC -fvisibility=hidden
 
-.PHONY: all lib shared baseline eval test asan demo example install uninstall clean
+.PHONY: all lib shared baseline eval test asan demo example install uninstall clean gate
 
 all: $(LIB) $(SHARED_LIB) $(BUILD)/cmdi
 
@@ -106,6 +106,11 @@ test: $(BUILD)/cmdi $(BUILD)/cmdi_demo $(SELFTEST)
 
 eval: $(BUILD)/cmdi $(BUILD)/baseline_runner $(CORPUS)
 	$(PY) tools/eval.py
+
+# ---- 质量门禁：圈复杂度 <= 16 + 评测指标不回退 ----
+gate:
+	$(PY) -m lizard -l c --csv src demo examples | awk -F, '$$2 > 16 { n++ } END { if (n > 0) { print "CCN>16: " n " functions"; exit 1 } }'
+	$(PY) tools/metrics_gate.py
 
 asan: $(CORPUS) $(SELFTEST) | $(BUILD)
 	$(CC) -O1 -g -std=c11 -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude -Isrc \

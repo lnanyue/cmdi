@@ -1,0 +1,37 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build & test
+        run: |
+          make all
+          make test
+
+      - name: Package install tree
+        run: |
+          VER=$(./build/cmdi --version | awk '{print $2}')
+          OS=$(echo "${{ runner.os }}" | tr '[:upper:]' '[:lower:]')
+          ARCH=$(uname -m)
+          make install DESTDIR=pkg PREFIX=/usr
+          tar -C pkg -czf "cmdi-${VER}-${OS}-${ARCH}.tar.gz" usr
+          echo "ARTIFACT=cmdi-${VER}-${OS}-${ARCH}.tar.gz" >> "$GITHUB_ENV"
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: ${{ env.ARTIFACT }}

@@ -29,12 +29,12 @@ ifeq ($(UNAME_S),Darwin)
 else
   SHARED_LIB := $(BUILD)/libcmdi.so.$(VERSION)
   SHARED_LINK := $(BUILD)/libcmdi.so.$(API_VER)
-  SHARED_FLAGS := -shared -Wl,-soname,libcmdi.so.$(API_VER)
+  SHARED_FLAGS := -shared -Wl,-soname,libcmdi.so.$(API_VER) -Wl,--version-script=src/libcmdi.ver
 endif
 
 LIB_CFLAGS := $(CFLAGS) -fPIC -fvisibility=hidden
 
-.PHONY: all lib shared baseline eval test asan demo example install uninstall clean gate
+.PHONY: all lib shared baseline eval test asan demo example install uninstall clean gate exports fuzz
 
 all: $(LIB) $(SHARED_LIB) $(BUILD)/cmdi
 
@@ -111,6 +111,34 @@ eval: $(BUILD)/cmdi $(BUILD)/baseline_runner $(CORPUS)
 gate:
 	$(PY) -m lizard -l c --csv src demo examples | awk -F, '$$2 > 16 { n++ } END { if (n > 0) { print "CCN>16: " n " functions"; exit 1 } }'
 	$(PY) tools/metrics_gate.py
+
+# ---- 导出符号检查：共享库仅 5 个 cmdi_* 公共符号 ----
+exports:
+ifeq ($(UNAME_S),Darwin)
+	nm -gU $(SHARED_LIB) | awk '$$3 ~ /^_cmdi_/ { n++ } END { if (n != 5) { print "exported cmdi_*: " n; exit 1 } }'
+else
+	nm -D --defined-only $(SHARED_LIB) | awk '$$3 ~ /^cmdi_/ { n++ } END { if (n != 5) { print "exported cmdi_*: " n; exit 1 } }'
+endif
+
+# ---- 覆盖率引导模糊测试（libFuzzer + ASan/UBSan；需要 clang，Apple clang 无 libFuzzer） ----
+FUZZ_SECONDS ?= 60
+
+ifeq ($(UNAME_S),Darwin)
+fuzz:
+	@echo "make fuzz: Apple clang 不带 libFuzzer，请在 Linux/clang 或 CI（fuzz job）上运行"
+	@exit 2
+else
+fuzz: $(BUILD)/fuzz_eval $(BUILD)/fuzz_seeds
+	mkdir -p $(BUILD)/fuzz_corpus
+	$(BUILD)/fuzz_eval $(BUILD)/fuzz_corpus $(BUILD)/fuzz_seeds -max_total_time=$(FUZZ_SECONDS) -print_final_stats=1
+
+$(BUILD)/fuzz_eval: fuzz/fuzz_eval.c $(ENGINE_SRCS) $(PARSER_SRC) $(RULES_SRCS) include/cmdi.h | $(BUILD)
+	clang -O1 -g -std=c11 -Wall -fsanitize=fuzzer,address,undefined -Iinclude -Isrc \
+		fuzz/fuzz_eval.c $(ENGINE_SRCS) $(PARSER_SRC) $(RULES_SRCS) -o $@
+
+$(BUILD)/fuzz_seeds: tools/make_fuzz_seeds.py $(CORPUS) corpus/syntax_adv.tsv corpus/benign_hard.tsv $(SELFTEST) | $(BUILD)
+	$(PY) tools/make_fuzz_seeds.py $@
+endif
 
 asan: $(CORPUS) $(SELFTEST) | $(BUILD)
 	$(CC) -O1 -g -std=c11 -fsanitize=address,undefined -fno-omit-frame-pointer -Iinclude -Isrc \

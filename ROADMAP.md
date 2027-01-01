@@ -186,3 +186,9 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **目标**：取消 YAML → 二进制规则包 → 运行期加载链路，规则直接以 C 代码表项编译进引擎，减少构建步骤、分发文件与加载失败面。
 - **结果**：`src/cmdi_rules_data.c`（437 条规则 + `cmdi_cfg`）编译进 `libcmdi`，`src/cmdi_rules.c` 二分查表；删除 `src/cmdi_ruleset.c`、`rules/`、`tools/rulec.py`；公共 API 收敛为 5 个符号（API 5，版本 4.0.0）；自测用例移至 `tests/selftest.tsv`（61 条 eval）。
 - **验证**：selftest 61、`make eval` TPR 170/170 / FPR 0/122 / adv 35/35 / hard 0/90 / ~472 ns/eval、`make asan`（30 万 fuzz）、`make example`/`demo`/`install`；258 函数 CCN ≤16（均值 6.48）；导出 5 符号。
+
+## 19. V4.0.0 P1 工程化：覆盖 fuzz / 平台矩阵 / 延迟门禁（2027-01-01）
+
+- **覆盖率引导 fuzz**：新增 `fuzz/fuzz_eval.c`（libFuzzer 入口，单输入 ≤8 KB）与 `tools/make_fuzz_seeds.py`（478 条语料/自测种子）；`make fuzz FUZZ_SECONDS=N` 在 Linux/clang 上以 libFuzzer + ASan/UBSan 运行；CI 每次 push 跑 60 s，`.github/workflows/fuzz.yml` 每日 03:00 UTC 跑 900 s，崩溃产物自动上传 artifact。
+- **平台矩阵**：CI/Release 矩阵扩为 `ubuntu-latest + ubuntu-24.04-arm + macos-latest`（Release 附带 linux-x86_64 / linux-aarch64 / macos-arm64 三份 tar.gz）；Linux 共享库加 version script `src/libcmdi.ver`，新增 `make exports` 门禁（5 个 `cmdi_*` 符号）；Windows/MSVC 明确不支持。
+- **延迟门禁**：`tools/metrics_gate.py` 增加 `ns_per_eval <= 2000` 断言（CI runner 口径，约为本机实测 465 ns 的 4 倍带宽），防止热路径性能回退。

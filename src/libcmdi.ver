@@ -1,0 +1,10 @@
+LIBCMDI {
+  global:
+    cmdi_eval;
+    cmdi_info;
+    cmdi_level_name;
+    cmdi_version;
+    cmdi_api_version;
+  local:
+    *;
+};

@@ -1,0 +1,30 @@
+name: Nightly fuzz
+
+on:
+  schedule:
+    - cron: '0 3 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: libFuzzer + ASan/UBSan (15min, seeded by corpus)
+        run: make fuzz FUZZ_SECONDS=900
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes-nightly
+          path: |
+            build/fuzz_corpus/crash-*
+            build/fuzz_corpus/leak-*
+            build/fuzz_corpus/oom-*
+          if-no-files-found: ignore

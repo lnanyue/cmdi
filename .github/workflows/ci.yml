@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -31,6 +31,9 @@ jobs:
       - name: Corpus eval (TPR/FPR/adv/hard)
         run: make eval
 
+      - name: Exported symbols (exactly 5)
+        run: make exports
+
       - name: ASan/UBSan + 300k fuzz
         run: make asan
 
@@ -38,3 +41,22 @@ jobs:
         run: |
           python3 -m pip install --quiet lizard
           make gate
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: libFuzzer + ASan/UBSan (60s, seeded by corpus)
+        run: make fuzz FUZZ_SECONDS=60
+
+      - name: Upload crash artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: |
+            build/fuzz_corpus/crash-*
+            build/fuzz_corpus/leak-*
+            build/fuzz_corpus/oom-*
+          if-no-files-found: ignore

@@ -16,7 +16,7 @@
 | 困难正常样本（90 条：代码/SQL/日志/URL/中文等） | 误报 **0/90（0.0%）**（`corpus/benign_hard.tsv`） |
 | 语法/方言对抗（35 条全恶意） | 命中 **35/35（100%）**（保留字/赋值/子壳/ANSI-C 八进制/变量拼接/cmd 方言/`-enc` 载荷解码递归） |
 | 内存 / 延迟 | 规则表 `437 × 24 B = 10,488 B`（10.24 KiB，编译进 `.rodata`）；平均 **~0.47 µs/eval**（`-O2`，混合长度语料，单线程；热路径零 `malloc`、无锁） |
-| 健壮性 | ASan/UBSan 全语料 + 30 万随机输入通过；自测 **61 条正例**通过 |
+| 健壮性 | ASan/UBSan 全语料 + 30 万随机输入 + libFuzzer 覆盖率引导 fuzz（CI/夜间）通过；自测 **61 条正例**通过 |
 | 可维护性 | 258 个 C 函数，**圈复杂度全部 ≤ 16**（`CC>16` 0 个，均值 6.48，最高 16；lizard 统计 `src demo examples`） |
 | **职责边界** | 引擎库 `libcmdi`（parser + engine + classify/decode + 编译进库的规则表）只做命令串检查，零协议依赖、零 IO、热路径零分配；共享库仅导出 **5 个** `CMDI_API` 符号 |
 
@@ -155,7 +155,8 @@ cc -std=c11 $(pkg-config --cflags cmdi) examples/quickstart.c \
 - **线程安全**：规则表与配置为只读常量；`cmdi_eval` 不分配堆内存，可任意并发调用。
 - **规则升级**：规则即代码，随引擎库一起编译发布（无独立规则文件与热加载）；如需多套规则，由调用方在构建期选择/裁剪 `cmdi_rules_data.c`。
 - **输入约定**：由调用方完成一次归一化解码（URL/表单 `%XX`、`+`→空格 → UTF-8），显式传 `len`，不依赖 `\0` 结尾；建议对超长参数（>8 KB）做上层限制或采样；API 文档示例类字段可按参数名/Content-Type 放行。
-- **共享库导出**：仅 `cmdi_version / cmdi_api_version / cmdi_level_name / cmdi_eval / cmdi_info` 5 个符号。
+- **共享库导出**：仅 `cmdi_version / cmdi_api_version / cmdi_level_name / cmdi_eval / cmdi_info` 5 个符号（`-fvisibility=hidden` + Linux version script `src/libcmdi.ver` 双重锁定，`make exports` 可验）。
+- **平台支持**：CI 覆盖 Linux x86_64/aarch64 与 macOS arm64；Windows/MSVC 不支持（依赖 POSIX `isatty`/`clock_gettime`）。
 
 ## 7. 规则即代码（修改规则）
 

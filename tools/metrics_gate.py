@@ -22,13 +22,15 @@ def main() -> int:
     hard = m["hard_benign"]
     if (hard["total"], hard["fp"]) != (90, 0):
         fails.append(f"hard_benign regression: fp={hard['fp']}/{hard['total']}")
+    ns = m["fixed"]["ns_per_eval"]
+    if ns > 2000:
+        fails.append(f"latency regression: {ns:.0f} ns/eval > 2000")
     if fails:
         print("METRICS GATE FAILED")
         for f in fails:
             print(" -", f)
         return 1
-    ns = m["fixed"]["ns_per_eval"]
-    print(f"metrics gate OK: TPR 170/170 | FPR 0/122 | adv 35/35 | hard 0/90 | {ns:.0f} ns/eval")
+    print(f"metrics gate OK: TPR 170/170 | FPR 0/122 | adv 35/35 | hard 0/90 | {ns:.0f} ns/eval (<= 2000)")
     return 0
 
 if __name__ == "__main__":

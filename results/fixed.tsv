@@ -154,8 +154,8 @@ label	technique	score	level	reason	cmd
 1	var	125	HIGH	CMD_ARG_MATRIX_MATCH	cat
 1	standalone	91	MEDIUM	CMD_ARG_MATRIX_MATCH	cat
 1	standalone	91	MEDIUM	CMD_ARG_MATRIX_MATCH	cat
-1	standalone	21	LOW	CMD_ARG_MATRIX_MATCH	whoami
-1	standalone	15	LOW	CMD_ARG_MATRIX_MATCH	id
+1	standalone	85	MEDIUM	CMD_ARG_MATRIX_MATCH	whoami
+1	standalone	60	MEDIUM	CMD_ARG_MATRIX_MATCH	id
 1	standalone	101	HIGH	CMD_ARG_MATRIX_MATCH	rm
 1	standalone	93	MEDIUM	CMD_ARG_MATRIX_MATCH	curl
 1	standalone	110	HIGH	SEMANTIC_DOWNLOAD_LAND	wget

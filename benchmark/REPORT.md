@@ -1,6 +1,6 @@
-# Stage B 第三方基准报告（BlazeHTTP 全量，V3.5）
+# Stage B 第三方基准报告（BlazeHTTP 全量，V3.5.1）
 
-> 对象：`cmdi` V3.5（引擎库 `libcmdi` + WAF 适配层 `libcmdi_http.a`；`rules/cmdi_rules.blob` 437 条规则，19,088 B，`checksum=0xb50f85a5`，`sha256=05a1cad7aba9e65b...`）
+> 对象：`cmdi` V3.5.1（引擎库 `libcmdi` + WAF 适配层 `libcmdi_http.a`；`rules/cmdi_rules.blob` 437 条规则，19,088 B，`checksum=0xb50f85a5`，`sha256=05a1cad7aba9e65b...`）
 > 语料：chaitin/blazeHTTP（commit `afc88a94d03db1cd52156c34c3c9c58053c9f658`）`testcases/` 共 33,877 个文件：`.white` 33,219、`.black` 658、其它 1。
 > 运行器：`benchmark/blaze_run.c` 逐文件读取原始 HTTP/1.1 报文 → WAF 适配层 `cmdi_http_inspect()`（`waf/cmdi_http.c`，不属于引擎库）；单线程全量 ~2.5 s，**0 error**。
 
@@ -86,3 +86,10 @@ BLAZEHTTP_DIR=/tmp/blazehttp bash benchmark/run_bench.sh
 ### 5.2 V3.5 语义事实层复核
 
 - 流式语义事实层（多实参协同 `SEMANTIC_DOWNLOAD_*`、变量常量传播 `CMDI_SYN_VAR_EXPAND`、管道字面量 `PIPE_LITERAL_SCRIPT`）落地后重跑全量：阈值 60 白样本误报 **0/33,219**、阈值 40 109、黑样本命中 46/658、命令注入子集 **41/41=100%**，与 V3.4.1 完全一致；自建集 168/170（+1）、FPR 0/122、困难正常 0/90、语法对抗 35/35；单条求值约 0.40–0.48 µs。
+
+### 5.3 V3.5.1 缺陷 1–3 修复复核
+
+- 修复裸短命令（`id`/`whoami` 不再被独立折扣压低至阈值下）、`/tmp` 无尾斜杠目录归类（目录 1 档、子路径 2 档，避免 `ls /tmp` 误报）、管道字面量解码链（`xxd -r`、`openssl base64 -d`、解释器内联 base64 解码、`printf` 格式串渲染）后重跑全量 33,877 文件 0 error。
+- 结果：阈值 60 白样本误报 **0/33,219**、阈值 50 **99**、阈值 40 **109**（均与 V3.5 一致）；黑样本命中 46→**47/658**；命令注入子集 **41/41 = 100%**；分类总数不变（cmd 41 / code 53 / other 151 / path 36 / sqli 169 / xss 179 / xxe 29）。
+- 回归中确认：若把“整段裸命令不折扣”放宽到所有 `base ≥ 60` 命令，白样本会出现 908 条 JSON 配置值误报（`"sdk_lib":"js"` 766、`sh` 79、`bash` 16、`php` 14、`nodejs` 12、`net` 11、`ps` 8、`node` 2），因此最终将豁免限定为短侦察命令白名单（`id`/`whoami`/`uname`/`printenv`）。
+

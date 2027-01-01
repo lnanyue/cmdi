@@ -15,14 +15,14 @@
 
 | 阈值 score≥ | fixed V3 TPR | fixed V3 FPR |
 | :--- | :--- | :--- |
-| 40 | 168/170 (98.8%) | 8/122 (6.6%) |
-| 60 | 168/170 (98.8%) | 0/122 (0.0%) |
-| 80 | 146/170 (85.9%) | 0/122 (0.0%) |
+| 40 | 170/170 (100.0%) | 8/122 (6.6%) |
+| 60 | 170/170 (100.0%) | 0/122 (0.0%) |
+| 80 | 147/170 (86.5%) | 0/122 (0.0%) |
 | 100 | 112/170 (65.9%) | 0/122 (0.0%) |
 | 120 | 90/170 (52.9%) | 0/122 (0.0%) |
 
 - 关键点（阈值 60）：baseline 命中 69/170（40.6%），误报 4/122（3.3%）；
-  修复版命中 168/170（98.8%），误报 0/122（0.0%）。
+  修复版命中 170/170（100.0%），误报 0/122（0.0%）。
 - 基线在 292 条中有 1 条**解析器死循环**（1s 超时被强杀，按未命中计）：
 
 | 用例类型 | 输入长度 | 基线 score |
@@ -52,21 +52,22 @@
 | quote_split | 6/6 (100%) | 6/6 (100%) |
 | redirect | 1/7 (14%) | 7/7 (100%) |
 | sep | 9/16 (56%) | 16/16 (100%) |
-| standalone | 2/11 (18%) | 9/11 (82%) |
+| standalone | 2/11 (18%) | 11/11 (100%) |
 | var | 3/3 (100%) | 3/3 (100%) |
 | win | 2/20 (10%) | 20/20 (100%) |
 | wrapper | 0/12 (0%) | 12/12 (100%) |
 
-## 3. 修复版残余漏报（2 条）
+## 3. 修复版残余漏报（0 条）
 
 | 类型 | 载荷 | score | reason |
 | :--- | :--- | :--- | :--- |
-| standalone | `whoami` | 21 | CMD_ARG_MATRIX_MATCH |
-| standalone | `id` | 15 | CMD_ARG_MATRIX_MATCH |
+| - | - | - | - |
 
-说明：`standalone` 分组是参数值**整体等于一条弱命令**且无任何分隔符/参数高危档位，引擎按设计对首命令做 `base/4` 折扣
-（用于压低“curl https://api.example.com/...”“sudo apt-get update”这类正常命令示例文本的误报），因此裸 `whoami`/`id` 落在阈值下。
-`curl/wget <url>` 裸命令为 58 分，距阈值仅 2 分。带分隔符（`; whoami`=85、`; id`=60）均正常命中。
+说明：`standalone` 分组是参数值**整体等于一条命令**且无任何分隔符/参数高危档位。规则对无分隔符首命令做 `base/4` 折扣
+（用于压低“sudo apt-get update”这类正常命令示例文本的误报）；V3.5.1 起，整段输入就是单条裸侦察命令
+（`id` / `whoami` / `uname` / `printenv`，基础分 ≥ 60）时不再折扣：裸 `id`=60、`whoami`=85 均可命中，
+其余同形 token（`js` / `sh` / `ps` 等同时是语言名或配置缩写的命令）仍保留折扣以免 JSON 配置值误报；
+`curl/wget <url>` 裸命令为 58 分（距阈值 2 分，需上层参数名/上下文策略补足）。带分隔符（`; whoami`=85、`; id`=60）均正常命中。
 
 ## 4. 修复版误报（0 条）
 
@@ -105,13 +106,13 @@ PowerShell/编码载荷（`-enc`/`-EncodedCommand` base64→UTF-16LE 递归）�
 - 规则包为独立文件 `rules/cmdi_rules.blob`（运行期加载并校验），构建库不含规则数据：
 
 ```
-blob=rules/cmdi_rules.blob
+blob=/Users/ming/Workbuddy/2026-12-26-19-36-36/cmdi/rules/cmdi_rules.blob
 format_version=3 rules=437 slots=1024 (load=0.427)
 blob_size=19088 bytes (18.64 KiB) checksum=0xb50f85a5
 layout: header=308B slot_table=16384B string_pool=2392B pad=0B
 ```
 
 - 延迟基准（300,000 次评估，语料混合长度）：
-  - fixed V3  ：`payloads=292 iters=300000 total=120.879 ms  avg=402.9 ns/eval  sink=20211354`（402.9 ns/eval）
-  - baseline ：`payloads=290 iters=300000 total=29.475 ms  avg=98.2 ns/eval  sink=9802522`（98.2 ns/eval，已排除会死循环的超长 Token 样本）
+  - fixed V3  ：`payloads=292 iters=300000 total=134.685 ms  avg=448.9 ns/eval  sink=20323297`（448.9 ns/eval）
+  - baseline ：`payloads=290 iters=300000 total=28.545 ms  avg=95.2 ns/eval  sink=9802522`（95.2 ns/eval，已排除会死循环的超长 Token 样本）
   - 说明：baseline 内置规则仅 7 条、哈希槽 64；fixed 为 437 条规则、1024 槽，仍为常数时间查表。

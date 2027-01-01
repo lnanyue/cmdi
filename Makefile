@@ -11,7 +11,7 @@ PREFIX  ?= /usr/local
 DESTDIR ?=
 UNAME_S := $(shell uname -s)
 
-VERSION := 3.5.0
+VERSION := 3.5.1
 API_VER := 4
 
 BUILD   := build

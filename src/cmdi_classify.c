@@ -56,6 +56,18 @@ static bool has_dotdot(const char *w, uint16_t len) {
     return false;
 }
 
+/* 临时可写目录本身（精确 /tmp、/var/tmp、/dev/shm，允许前导重复斜杠与尾部斜杠） */
+static bool tmp_root_dir(const char *w, uint16_t len) {
+    if (w[0] != '/') return false;
+    uint16_t k = 0;
+    while (k + 1 < len && w[k] == '/' && w[k + 1] == '/') k++;
+    const char *p = w + k;
+    uint16_t pl = (uint16_t)(len - k);
+    while (pl > 1 && p[pl - 1] == '/') pl--;
+    return (pl == 4 && memcmp(p, "/tmp", 4) == 0) ||
+           (pl == 8 && (memcmp(p, "/var/tmp", 8) == 0 || memcmp(p, "/dev/shm", 8) == 0));
+}
+
 /* 含 ".." 的路径：最后一个 ".." 之后直接进入敏感目录（/tmp/../etc/passwd）则按系统路径处理 */
 static bool dotdot_into_sensitive(const char *w, uint16_t len) {
     const char *after = NULL;
@@ -186,7 +198,9 @@ uint8_t classify_arg(const char *w, uint16_t len, uint8_t is_var) {
         uint16_t pl = (uint16_t)(len - k);
         /* 路径穿越兜底：/tmp/../etc/passwd、/bin/../etc/passwd */
         if (dotdot_into_sensitive(p, pl)) return ARG_PATH_SYS;
-        if ((pl >= 5 && memcmp(p, "/tmp/", 5) == 0) ||
+        if ((pl == 4 && memcmp(p, "/tmp", 4) == 0) ||
+            (pl == 8 && (memcmp(p, "/var/tmp", 8) == 0 || memcmp(p, "/dev/shm", 8) == 0)) ||
+            (pl >= 5 && memcmp(p, "/tmp/", 5) == 0) ||
             (pl >= 9 && memcmp(p, "/var/tmp/", 9) == 0) ||
             (pl >= 9 && memcmp(p, "/dev/shm/", 9) == 0)) return ARG_PATH_TMP;
         if (pl >= 5 && memcmp(p, "/bin/", 5) == 0) return ARG_PATH_SYS;
@@ -301,7 +315,9 @@ uint8_t unknown_arg_tier(const char *w, uint16_t len, uint8_t atype) {
 /* 参数档位下限：URL 带可执行扩展名至少 tier=3（高于多数规则的 URL tier=2） */
 uint8_t arg_tier_floor(const char *w, uint16_t len, uint8_t atype) {
     if (atype == ARG_URL_IP && url_has_exec_ext(w, len)) return 3;
-    if (atype == ARG_PATH_TMP) return 2; /* 临时可写目录：中危落地路径，不给满档避免 benign 误报 */
+    /* 临时可写目录：目录本身（/tmp、/var/tmp、/dev/shm）给 1 档，避免 ls /tmp 类误报；
+     * 目录下的具体落地路径给 2 档（中危落地路径，不给满档避免 benign 误报） */
+    if (atype == ARG_PATH_TMP) return tmp_root_dir(w, len) ? 1 : 2;
     return 0;
 }
 
@@ -340,6 +356,27 @@ bool is_script_opt(const char *w, uint16_t len) {
 
 bool is_powershell_encoded_opt(const char *w, uint16_t len) {
     return len >= 4 && ci_contains(w, len, "-enc");
+}
+
+/* 解释器内联脚本是否在做“读 stdin + base64 解码”（python -c / perl -ne / node -e / ruby -e / php -r） */
+bool inline_b64_hint(const char *w, uint16_t len) {
+    static const char *const DEC[] = {
+        "b64decode", "decodebytes", "decode_base64", "decode64",
+        "base64_decode", "frombase64string", "atob(", "'base64'", "\"base64\""
+    };
+    static const char *const IN[] = {
+        "stdin", "readfilesync(0", "file_get_contents", "gets", "$_",
+        "read(", "input(", "open(0", "readline"
+    };
+    bool dec = false;
+    for (size_t k = 0; k < sizeof DEC / sizeof DEC[0]; k++) {
+        if (cmdi_ci_find(w, len, DEC[k], strlen(DEC[k])) != (size_t)-1) { dec = true; break; }
+    }
+    if (!dec) return false;
+    for (size_t k = 0; k < sizeof IN / sizeof IN[0]; k++) {
+        if (cmdi_ci_find(w, len, IN[k], strlen(IN[k])) != (size_t)-1) return true;
+    }
+    return false;
 }
 
 /* 代码执行原语名称表（单一来源；bare=裸函数名也识别，system/popen 过于常见仅识别点分形式） */

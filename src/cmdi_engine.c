@@ -164,27 +164,182 @@ static bool var_expand(const EvalState *st, const char *w, uint16_t len, uint16_
     return true;
 }
 
-/* echo/printf 字面量累积到管道输出缓冲（跳过 echo -n/-e/-E 开关） */
-static void pipe_append(EvalState *st, const char *w, uint16_t len) {
-    if (!st->cur_producer || len == 0) return;
-    if (len == 2 && w[0] == '-' && (w[1] == 'n' || w[1] == 'e' || w[1] == 'E') &&
-        slot_name_is(st, st->cur_cmd, "echo")) return;
-    if ((size_t)st->pipe_out_len + (size_t)len + 2 > sizeof st->pipe_lit) return;
-    if (st->pipe_out_len) st->pipe_lit[st->pipe_out_len++] = ' ';
-    memcpy(st->pipe_lit + st->pipe_out_len, w, len);
+/* ==================== 管道字面量生产与解码（V3.5 语义事实层 + V3.5.1 扩展） ==================== */
+static void pipe_lit_put(EvalState *st, const char *s, uint16_t len, bool esc) {
+    char tmp[CMDI_WBUF];
+    if (esc && len) {
+        size_t dl = unescape_simple(s, len, tmp, sizeof tmp);
+        s = tmp;
+        len = (uint16_t)dl;
+    }
+    if (len == 0 || (size_t)st->pipe_out_len + len >= sizeof st->pipe_lit) return;
+    memcpy(st->pipe_lit + st->pipe_out_len, s, len);
     st->pipe_out_len = (uint16_t)(st->pipe_out_len + len);
 }
 
-/* 管道字面量传递：base64 -d 解码上游字面量；解释器把管道字面量当脚本递归求值。 */
+/* echo 选项词（-n/-e/-E 及其组合 -ne/-en…）：不进入管道内容 */
+static bool echo_opt_word(const char *w, uint16_t len) {
+    if (len < 2 || w[0] != '-' || w[1] == '-') return false;
+    for (uint16_t i = 1; i < len; i++)
+        if (w[i] != 'n' && w[i] != 'e' && w[i] != 'E') return false;
+    return true;
+}
+
+/* printf 格式串：输出游标前字面量（%% 还原为 %，其余按转义渲染），停在下一个转换符前返回 true */
+static bool printf_literal(EvalState *st) {
+    uint16_t i = st->pfmt_pos, seg = i;
+    while (i < st->pfmt_len) {
+        if (st->pfmt[i] != '%') { i++; continue; }
+        if (i + 1 < st->pfmt_len && st->pfmt[i + 1] == '%') {
+            pipe_lit_put(st, st->pfmt + seg, (uint16_t)(i - seg), true);
+            pipe_lit_put(st, "%", 1, false);
+            i = (uint16_t)(i + 2);
+            seg = i;
+            continue;
+        }
+        pipe_lit_put(st, st->pfmt + seg, (uint16_t)(i - seg), true);
+        st->pfmt_pos = (uint8_t)i;
+        return true;
+    }
+    pipe_lit_put(st, st->pfmt + seg, (uint16_t)(i - seg), true);
+    st->pfmt_pos = (uint8_t)i;
+    return false;
+}
+
+/* 跳过当前转换规格（%[-+ #0][宽度][.精度][长度]<conv>）；返回 true 表示 %b（参数需反转义） */
+static bool printf_conv(EvalState *st) {
+    uint16_t i = st->pfmt_pos;
+    bool esc = false;
+    if (i < st->pfmt_len && st->pfmt[i] == '%') i++;
+    while (i < st->pfmt_len && memchr("-+ #0", st->pfmt[i], 5)) i++;
+    while (i < st->pfmt_len && st->pfmt[i] >= '0' && st->pfmt[i] <= '9') i++;
+    if (i < st->pfmt_len && st->pfmt[i] == '.') {
+        i++;
+        while (i < st->pfmt_len && st->pfmt[i] >= '0' && st->pfmt[i] <= '9') i++;
+    }
+    while (i < st->pfmt_len && (st->pfmt[i] == 'l' || st->pfmt[i] == 'h' || st->pfmt[i] == 'L')) i++;
+    if (i < st->pfmt_len) {
+        esc = (st->pfmt[i] == 'b');
+        i++;
+    }
+    st->pfmt_pos = (uint8_t)i;
+    return esc;
+}
+
+/* printf 实参：填充下一个转换符（格式用尽则回绕重用格式；无转换符的格式忽略多余实参） */
+static void printf_arg(EvalState *st, const char *w, uint16_t len) {
+    if (!st->pfmt_on || st->pfmt_len == 0) return;
+    if (st->pfmt_pos >= st->pfmt_len) st->pfmt_pos = 0;
+    bool at_conv = (st->pfmt[st->pfmt_pos] == '%') || printf_literal(st);
+    if (at_conv) pipe_lit_put(st, w, len, printf_conv(st));
+}
+
+/* printf 收尾：缺省参数按空串跳过剩余转换符，输出余下字面量 */
+static void printf_flush(EvalState *st) {
+    if (!st->pfmt_on) return;
+    while (printf_literal(st)) printf_conv(st);
+    st->pfmt_on = false;
+    st->pfmt_len = 0;
+    st->pfmt_pos = 0;
+}
+
+/* echo/printf 字面量累积到管道输出缓冲 */
+static void pipe_append(EvalState *st, const char *w, uint16_t len) {
+    if (!st->cur_producer || len == 0) return;
+    if (len > 1 && w[0] == '-') { /* printf 选项（-v / --）与 echo 选项簇 */
+        if (st->cur_printf ? (len == 2 && w[1] == '-') : echo_opt_word(w, len)) return;
+    }
+    if (st->cur_printf) {
+        if (!st->pfmt_set) {
+            st->pfmt_set = true;
+            if (len < sizeof st->pfmt) {
+                memcpy(st->pfmt, w, len);
+                st->pfmt_len = (uint8_t)len;
+                st->pfmt_pos = 0;
+                st->pfmt_on = true;
+                if (!printf_literal(st)) st->pfmt_on = false; /* 无转换符：整段即输出 */
+            } else {
+                pipe_lit_put(st, w, len, true);
+            }
+        } else {
+            printf_arg(st, w, len);
+        }
+        return;
+    }
+    if (st->pipe_out_len) pipe_lit_put(st, " ", 1, false);
+    pipe_lit_put(st, w, len, false);
+}
+
+/* 解码器实参识别：base64/xxd/openssl 开关、文件入参排除、解释器内联解码脚本 */
+static void decoder_note_arg(EvalState *st, const char *w, uint16_t len) {
+    if (len == 0 || st->dec_cmd == DEC_CMD_NONE) return;
+    if (st->dec_expect_val) { st->dec_expect_val = false; return; }
+    if (st->dec_cmd == DEC_CMD_INTERP) {
+        if (st->pipe_dec == PIPE_DEC_NONE && len >= 12 && inline_b64_hint(w, len))
+            st->pipe_dec = PIPE_DEC_B64;
+        return;
+    }
+    if (w[0] != '-' || len == 1) { /* 非选项实参：解码器的文件入参（不读管道 stdin） */
+        if (st->dec_cmd == DEC_CMD_OPENSSL) {
+            if (len == 6 && cmdi_ci_eq(w, "base64", 6)) st->openssl_flags |= 2;
+        } else {
+            st->dec_file_in = true;
+        }
+        return;
+    }
+    if (st->dec_cmd == DEC_CMD_OPENSSL && len == 3 && cmdi_ci_eq(w, "-in", 3)) {
+        st->dec_file_in = true; st->dec_expect_val = true; return; /* -in 文件输入：不读管道 */
+    }
+    if (st->pipe_dec != PIPE_DEC_NONE || (len == 2 && w[1] == '-')) return; /* 已确认或 "--" */
+    switch (st->dec_cmd) {
+    case DEC_CMD_BASE64:
+        if (w[1] == '-') {
+            if (len == 8 && cmdi_ci_eq(w, "--decode", 8)) st->pipe_dec = PIPE_DEC_B64;
+            else if (len == 6 && cmdi_ci_eq(w, "--wrap", 6)) st->dec_expect_val = true;
+        } else if (len == 2 && w[1] == 'w') {
+            st->dec_expect_val = true;
+        } else {
+            for (uint16_t k = 1; k < len; k++)
+                if (w[k] == 'd' || w[k] == 'D') { st->pipe_dec = PIPE_DEC_B64; break; }
+        }
+        break;
+    case DEC_CMD_XXD:
+        for (uint16_t k = 1; k < len; k++) {
+            char c = w[k];
+            if (c == 'r') st->pipe_dec = PIPE_DEC_HEX;
+            else if (c == 'c' || c == 'g' || c == 'l' || c == 's' || c == 'o' || c == 'n') {
+                if (k == (uint16_t)(len - 1)) st->dec_expect_val = true; /* 取下一词为值 */
+                break;
+            }
+        }
+        break;
+    case DEC_CMD_OPENSSL:
+        if (len == 2 && (w[1] == 'd' || w[1] == 'D')) st->openssl_flags |= 1;
+        else if (len == 2 && (w[1] == 'a' || w[1] == 'A')) st->openssl_flags |= 2;
+        else if (len == 8 && cmdi_ci_eq(w, "-decrypt", 8)) st->openssl_flags |= 1;
+        else if (len == 7 && cmdi_ci_eq(w, "-base64", 7)) st->openssl_flags |= 2;
+        else if (len == 3 && cmdi_ci_eq(w, "-in", 3)) { st->dec_file_in = true; st->dec_expect_val = true; }
+        else if (len == 4 && cmdi_ci_eq(w, "-out", 4)) st->dec_expect_val = true;
+        if ((st->openssl_flags & 3u) == 3u) st->pipe_dec = PIPE_DEC_B64;
+        break;
+    default: break;
+    }
+}
+
+/* 管道字面量效应：解码器把上游字面量解码后传给下游；解释器把管道字面量当脚本递归求值 */
 static void pipe_unit_effect(EvalState *st) {
-    if (st->cur_producer) return;
-    if (st->cur_decoder && st->pipe_in_len > 0) {
+    if (st->cur_producer) { printf_flush(st); return; }
+    if (st->pipe_dec != PIPE_DEC_NONE && !st->dec_file_in && st->pipe_in_len > 0) {
         char tmp[CMDI_WBUF];
-        size_t dl = st->cur_b64 ? b64_decode_text(st->pipe_lit, st->pipe_in_len, tmp, sizeof tmp) : 0;
+        size_t dl = 0;
+        if (st->pipe_dec == PIPE_DEC_B64)
+            dl = b64_decode_text(st->pipe_lit, st->pipe_in_len, tmp, sizeof tmp);
+        else if (st->pipe_dec == PIPE_DEC_HEX)
+            dl = hex_decode_text(st->pipe_lit, st->pipe_in_len, tmp, sizeof tmp);
         if (dl > 0 && dl < sizeof st->pipe_lit) {
             memcpy(st->pipe_lit, tmp, dl);
             st->pipe_out_len = (uint16_t)dl;
-            st->syntax |= CMDI_SYN_BASE64;
+            st->syntax |= (st->pipe_dec == PIPE_DEC_HEX) ? CMDI_SYN_HEX_DECODE : CMDI_SYN_BASE64;
         } else {
             st->pipe_out_len = 0;
         }
@@ -197,6 +352,17 @@ static void pipe_unit_effect(EvalState *st) {
         eval_stream(st->rs, st->pipe_lit, st->pipe_in_len, &sub, st->depth + 1, true, st->decode_depth);
         if (sub.score >= 60) merge_sub_result(st, &sub, st->pipe_lit, st->pipe_in_len, "PIPE_LITERAL_SCRIPT");
     }
+}
+
+/* 每条命令的流式语义状态复位（开始结算/进入未知命令分支时调用） */
+static void reset_flow(EvalState *st) {
+    st->cur_producer = st->cur_printf = st->cur_has_script = false;
+    st->dec_cmd = DEC_CMD_NONE;
+    st->pipe_dec = PIPE_DEC_NONE;
+    st->openssl_flags = 0;
+    st->dec_file_in = st->dec_expect_val = false;
+    st->pfmt_set = st->pfmt_on = false;
+    st->pfmt_len = st->pfmt_pos = 0;
 }
 
 /* 首参即脚本串的命令（eval / iex / awk 家族 + 代码执行原语名称表） */
@@ -214,6 +380,15 @@ static bool is_powershell(const EvalState *st, const CmdiSlot *slot) {
     return slot_name_is(st, slot, "powershell") || slot_name_is(st, slot, "pwsh");
 }
 
+/* 整段输入即单条裸命令时可免除独立折扣的短侦察命令：token 本身几乎不可能是自然语言/配置值
+ * （js/sh/php/node/ps 等同时是语言名或常见缩写的命令不在此列，避免 JSON 配置值误报）。 */
+static bool bare_cmd_exempt(const EvalState *st, const CmdiSlot *slot) {
+    static const char *const NAMES[] = {"id", "whoami", "uname", "printenv"};
+    for (size_t i = 0; i < sizeof NAMES / sizeof NAMES[0]; i++)
+        if (slot_name_is(st, slot, NAMES[i])) return true;
+    return false;
+}
+
 static void start_unit(EvalState *st, const CmdiSlot *slot, bool force_escaped, bool name_obf) {
     st->cur_cmd = slot;
     st->cur_unknown = false;
@@ -226,14 +401,20 @@ static void start_unit(EvalState *st, const CmdiSlot *slot, bool force_escaped, 
     st->glob_cmd = false;
     st->cmd_caps = caps_of_cat(slot->category);
     st->arg_facts = 0;
-    st->cur_producer = slot_name_is(st, slot, "echo") || slot_name_is(st, slot, "printf");
-    st->cur_b64 = slot_name_is(st, slot, "base64");
-    st->cur_decoder = false;
-    st->cur_has_script = false;
+    reset_flow(st);
+    st->cur_producer = slot_name_is(st, slot, "echo") || (st->cur_printf = slot_name_is(st, slot, "printf"));
+    if (slot_name_is(st, slot, "base64")) st->dec_cmd = DEC_CMD_BASE64;
+    else if (slot_name_is(st, slot, "xxd")) st->dec_cmd = DEC_CMD_XXD;
+    else if (slot_name_is(st, slot, "openssl")) st->dec_cmd = DEC_CMD_OPENSSL;
+    else if (slot->category == CAT_EXEC_INTERP) st->dec_cmd = DEC_CMD_INTERP;
     st->pipe_out_len = 0;
     uint16_t base = slot->base_score;
-    /* 命令名经引号拆分/转义/解码/变量拼接还原 → 本身即混淆证据，不再套用首命令折扣 */
-    if (!name_obf && !st->escaped && !force_escaped) base = (uint16_t)(base / CMDI_STANDALONE_DIV);
+    /* 命令名经引号拆分/转义/解码/变量拼接还原 → 本身即混淆证据，不再套用首命令折扣；
+     * 整段输入就是单条裸侦察命令（id/whoami/uname/printenv 且基础分≥60）时同样不折扣：
+     * 参数值整体等于该命令即完整命令串，不是自然语言里引用的命令词。 */
+    if (!name_obf && !st->escaped && !force_escaped &&
+        !(st->sole_input && base >= SCORE_MEDIUM && bare_cmd_exempt(st, slot)))
+        base = (uint16_t)(base / CMDI_STANDALONE_DIV);
     st->cur_base = base;
     st->max_tier = 0;
     for (uint8_t k = 0; k < st->pending_arg_cnt; k++) {
@@ -274,9 +455,6 @@ static void flush_unit(EvalState *st) {
         st->max_tier = 0;
         st->pending_script = false;
         st->pending_decode = false;
-        st->arg_facts = 0;
-        st->cmd_caps = 0;
-        st->cur_producer = st->cur_b64 = st->cur_decoder = st->cur_has_script = false;
     } else if (st->cur_unknown) {
         /* 规则表外命令：在已执行上下文（分隔符后 / 命令替换内 / 嵌套脚本）中携带敏感实参
          * （系统路径 / URL / 临时可写路径）才达到告警档；孤立首命令只记 LOW 级弱证据。
@@ -329,7 +507,7 @@ static void flush_unit(EvalState *st) {
     st->unk_name_len = 0;
     st->arg_facts = 0;
     st->cmd_caps = 0;
-    st->cur_producer = st->cur_b64 = st->cur_decoder = st->cur_has_script = false;
+    reset_flow(st);
 }
 
 /* ==================== 花括号展开命令 ==================== */
@@ -532,7 +710,7 @@ static void eval_cmd_word(EvalState *st, const char *w, uint16_t len, uint16_t f
     st->cmd_caps = 0;
     st->arg_facts = 0;
     st->pipe_out_len = 0;
-    st->cur_producer = st->cur_b64 = st->cur_decoder = st->cur_has_script = false;
+    reset_flow(st);
     st->unk_name_ok = unknown_name_ok(w, len);
     st->glob_cmd = (flags & CMP_WF_GLOB) != 0 && w[0] == '/' && st->unk_name_ok;
     st->unk_tier = 0;
@@ -565,13 +743,10 @@ static void eval_arg_word(EvalState *st, const char *w, uint16_t len, uint16_t f
     if (wobf) st->global_obf |= wobf;
     if (flags & CMP_WF_WINVAR) { if (st->hdr->feat_flags & CMDI_FEAT_WIN_VAR) st->syntax |= CMDI_SYN_WIN_VAR; }
 
-    /* 语义事实层：管道字面量累积 + base64 解码开关识别 */
+    /* 语义事实层：管道字面量累积 + 解码器识别（base64/xxd/openssl/内联解码脚本） */
     if (st->cur_cmd) {
         pipe_append(st, w, len);
-        if (st->cur_b64 && !st->cur_decoder &&
-            ((len == 2 && w[0] == '-' && (w[1] == 'd' || w[1] == 'D')) ||
-             (len == 8 && cmdi_ci_eq(w, "--decode", 8))))
-            st->cur_decoder = true;
+        decoder_note_arg(st, w, len);
     }
 
     /* 代码执行原语的方法式调用（Lua io.popen / Python os.system / Node child_process.exec）：
@@ -816,6 +991,21 @@ static void score_to_level(cmdi_result_t *o) {
     else { o->level = CMDI_LVL_NONE; o->reason = NULL; }
 }
 
+/* 整段输入是否为单个裸命令词（忽略首尾空白；不含空白/分隔符/引号/变量/通配/路径分隔等
+ * shell 语法字符——路径尾段 basename 撞命令名如 /api/v1/users/id 不算裸命令） */
+static bool sole_token_input(const char *s, size_t len) {
+    size_t a = 0, b = len;
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\n' || s[a] == '\r')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\n' || s[b - 1] == '\r')) b--;
+    if (a >= b) return false;
+    for (size_t i = a; i < b; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if (c <= 0x20 || c == 0x7F) return false;
+        if (strchr(";|&$`()<>\"'\\*?[]{}~#=/:", (int)c) != NULL) return false;
+    }
+    return true;
+}
+
 static void eval_stream(const cmdi_ruleset_t *rs, const char *s, size_t len,
                         cmdi_result_t *out, int depth, bool force_escaped, int decode_depth) {
     memset(out, 0, sizeof *out);
@@ -831,6 +1021,7 @@ static void eval_stream(const cmdi_ruleset_t *rs, const char *s, size_t len,
     st.has_escapement = scan_has_escapement(s, len);
     st.escaped = force_escaped;
     st.prev_cat = CAT_NONE;
+    st.sole_input = sole_token_input(s, len);
 
     static const CmdiParserOps OPS = {
         ev_list_sep, ev_pipe, ev_sub_open, ev_sub_close,

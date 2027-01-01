@@ -37,6 +37,18 @@
 #define CMDI_VAR_NAME_MAX 16
 #define CMDI_VAR_VAL_MAX  48
 
+/* 管道字面量解码器（V3.5.1）：命令潜在能力 dec_cmd + 已确认解码方式 pipe_dec */
+#define DEC_CMD_NONE    0
+#define DEC_CMD_BASE64  1  /* base64（选项簇含 d/D，排除文件入参） */
+#define DEC_CMD_XXD     2  /* xxd（-r 反解十六进制） */
+#define DEC_CMD_OPENSSL 3  /* openssl（-d + -base64/-a / base64 子命令） */
+#define DEC_CMD_INTERP  4  /* 解释器内联脚本读 stdin 并 base64 解码 */
+#define PIPE_DEC_NONE   0
+#define PIPE_DEC_B64    1
+#define PIPE_DEC_HEX    2
+
+#define CMDI_PFMT_MAX   96 /* printf 格式串缓冲（超长格式退化为原样输出） */
+
 static inline uint8_t caps_of_cat(uint8_t cat) {
     switch (cat) {
         case CAT_NET_OUT:     return CAP_NET_DL;
@@ -58,6 +70,7 @@ typedef struct {
     bool     has_escapement;  /* 输入出现 ; | & $ ` ( ) < > 即关闭局部抑制 */
     uint8_t  global_obf;
     bool     depth_overflow;
+    bool     sole_input;      /* 整段输入为单个裸词（判定“整体即命令”的独立折扣豁免） */
     int      depth;           /* 嵌套脚本串深度 */
     int      decode_depth;    /* -enc 载荷解码递归深度 */
 
@@ -91,9 +104,18 @@ typedef struct {
     uint8_t  cmd_caps;        /* 当前命令 CAP_* 能力位图（由规则类别派生） */
     uint16_t arg_facts;       /* 当前命令聚合的 FACT_* 实参事实 */
     bool     cur_producer;    /* echo/printf：字面量参数写入管道输出 */
-    bool     cur_b64;         /* base64：等待 -d/--decode 开关 */
-    bool     cur_decoder;     /* base64 -d / xxd -r：从管道 stdin 解码 */
+    bool     cur_printf;      /* 当前生产者为 printf（走格式串渲染） */
     bool     cur_has_script;  /* 已消费显式脚本参数（不再把管道字面量当脚本） */
+    uint8_t  dec_cmd;         /* 当前命令潜在解码器 DEC_CMD_* */
+    uint8_t  pipe_dec;        /* 已确认的管道解码方式 PIPE_DEC_* */
+    uint8_t  openssl_flags;   /* openssl 解码开关累积：bit0 -d，bit1 base64 模式 */
+    bool     dec_file_in;     /* 解码器带文件入参：不读管道 stdin */
+    bool     dec_expect_val;  /* 上一选项（-w/-c/-in 等）期待值参数 */
+    bool     pfmt_set;        /* printf 格式串已记录 */
+    bool     pfmt_on;         /* printf 格式串含转换符，等待参数填充 */
+    uint8_t  pfmt_len;        /* printf 格式串长度 */
+    uint8_t  pfmt_pos;        /* printf 格式串当前游标 */
+    char     pfmt[CMDI_PFMT_MAX];
     uint16_t pipe_in_len;     /* 上一条管道命令产出的字面量长度（0 无） */
     uint16_t pipe_out_len;    /* 当前命令写入管道的字面量长度 */
     char     pipe_lit[CMDI_WBUF]; /* 管道字面量缓冲（输入/输出复用） */
@@ -153,11 +175,14 @@ bool     is_locally_suppressed(const char *w, uint16_t len, const EvalState *st,
 bool     is_script_opt(const char *w, uint16_t len);
 bool     is_powershell_encoded_opt(const char *w, uint16_t len);
 bool     is_code_exec_sink(const char *w, uint16_t len);
+bool     inline_b64_hint(const char *w, uint16_t len);
 bool     url_has_exec_ext(const char *w, uint16_t len);
 
 /* ==================== 解码与转义扫描（cmdi_decode.c） ==================== */
 bool   scan_has_escapement(const char *s, size_t len);
 size_t decode_backslash_escapes(const char *w, uint16_t len, char *out, size_t cap);
+size_t unescape_simple(const char *w, uint16_t len, char *out, size_t cap);
 size_t b64_decode_text(const char *in, uint16_t len, char *out, size_t cap);
+size_t hex_decode_text(const char *in, uint16_t len, char *out, size_t cap);
 
 #endif /* CMDI_EVAL_H */

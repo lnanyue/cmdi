@@ -9,35 +9,35 @@
     "thresholds": [
       {
         "t": 40,
-        "tp": 168,
+        "tp": 170,
         "mal": 170,
-        "fn": 2,
+        "fn": 0,
         "fp": 8,
         "ben": 122,
         "tn": 114,
-        "tpr": 0.9882,
+        "tpr": 1.0,
         "fpr": 0.0656
       },
       {
         "t": 60,
-        "tp": 168,
+        "tp": 170,
         "mal": 170,
-        "fn": 2,
+        "fn": 0,
         "fp": 0,
         "ben": 122,
         "tn": 122,
-        "tpr": 0.9882,
+        "tpr": 1.0,
         "fpr": 0.0
       },
       {
         "t": 80,
-        "tp": 146,
+        "tp": 147,
         "mal": 170,
-        "fn": 24,
+        "fn": 23,
         "fp": 0,
         "ben": 122,
         "tn": 122,
-        "tpr": 0.8588,
+        "tpr": 0.8647,
         "fpr": 0.0
       },
       {
@@ -165,9 +165,9 @@
         "recall": 1.0
       },
       "standalone": {
-        "hit": 9,
+        "hit": 11,
         "total": 11,
-        "recall": 0.818
+        "recall": 1.0
       },
       "obf_unknown": {
         "hit": 2,
@@ -180,23 +180,10 @@
         "recall": 1.0
       }
     },
-    "miss": [
-      [
-        "standalone",
-        "whoami",
-        21,
-        "CMD_ARG_MATRIX_MATCH"
-      ],
-      [
-        "standalone",
-        "id",
-        15,
-        "CMD_ARG_MATRIX_MATCH"
-      ]
-    ],
+    "miss": [],
     "fp": [],
-    "bench_line": "payloads=292 iters=300000 total=120.879 ms  avg=402.9 ns/eval  sink=20211354",
-    "ns_per_eval": 402.9
+    "bench_line": "payloads=292 iters=300000 total=134.685 ms  avg=448.9 ns/eval  sink=20323297",
+    "ns_per_eval": 448.9
   },
   "syntax_adv": {
     "total": 35,
@@ -418,9 +405,9 @@
         0
       ]
     ],
-    "bench_line": "payloads=290 iters=300000 total=29.475 ms  avg=98.2 ns/eval  sink=9802522",
-    "ns_per_eval": 98.2,
-    "run_seconds": 2.0
+    "bench_line": "payloads=290 iters=300000 total=28.545 ms  avg=95.2 ns/eval  sink=9802522",
+    "ns_per_eval": 95.2,
+    "run_seconds": 1.67
   },
-  "info": "blob=rules/cmdi_rules.blob\nformat_version=3 rules=437 slots=1024 (load=0.427)\nblob_size=19088 bytes (18.64 KiB) checksum=0xb50f85a5\nlayout: header=308B slot_table=16384B string_pool=2392B pad=0B\n"
+  "info": "blob=/Users/ming/Workbuddy/2026-12-26-19-36-36/cmdi/rules/cmdi_rules.blob\nformat_version=3 rules=437 slots=1024 (load=0.427)\nblob_size=19088 bytes (18.64 KiB) checksum=0xb50f85a5\nlayout: header=308B slot_table=16384B string_pool=2392B pad=0B\n"
 }

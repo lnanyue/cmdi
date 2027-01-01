@@ -157,3 +157,12 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **Step 3**：管道字面量传递：`echo/printf` 输出缓冲 → `base64 -d` 解码 → 解释器按脚本递归（`PIPE_LITERAL_SCRIPT`；`echo "cat /etc/passwd" | sh` 145）。
 - **验证**：selftest 53+7；`make eval` TPR 168/170（+1）、FPR 0/122、adv 35/35、hard 0/90、~0.40–0.48 µs/eval；`make asan`（30 万 + 10 万 HTTP fuzz）通过；BlazeHTTP 全量阈值 60 白样本误报保持 0/33,219、th=40 109、blackTP 46/658、cmd 41/41；共享库 9 符号。版本 3.5.0。
 - **仍未做（后续）**：规则表功能标签化（CAP 写入规则包 v4）、真实流量/CTStack 阈值校准、AST 数据流、旁路/灰度与管理面。
+
+## 15. V3.5.1 缺陷 1–3 修复（2027-01-01）
+
+- **裸短命令**：整段输入即单条裸侦察命令（`id`/`whoami`/`uname`/`printenv`，`base ≥ 60`）免除独立折扣；其余裸词保留折扣（防 JSON 配置值误报）。
+- **临时目录协同**：`/tmp`、`/var/tmp`、`/dev/shm` 目录本身识别为 `ARG_PATH_TMP`（目录 1 档、子路径 2 档），`-P/-o /tmp` 触发 `SEMANTIC_DOWNLOAD_LAND`=110 / `SEMANTIC_DOWNLOAD_EXEC_LAND`=125。
+- **管道解码链**：`base64` 选项簇、`xxd -r`（hex）、`openssl base64 -d`/`enc -d -base64`、解释器内联 base64 解码脚本（python/perl/node/ruby/php）、`printf` 格式串渲染；新增 `CMDI_SYN_HEX_DECODE` bit 11 与 `unescape_simple()`。
+- **验证**：selftest 61+7；`make eval` TPR **170/170**、FPR 0/122、adv 35/35、hard 0/90、~0.45 µs/eval；`make asan` 通过；BlazeHTTP 全量阈值 60 白样本误报 0/33,219、th=50 99、th=40 109（不变）、blackTP 47/658、cmd 41/41；共享库 9 符号；版本 3.5.1。
+- **仍未做**：裸 `curl/wget <url>` 58 分、`certutil` 文件解码、HTML 实体/压缩体（上层）、真实流量/CTStack 阈值校准、规则表 v4 功能标签。
+

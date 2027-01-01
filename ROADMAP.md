@@ -204,3 +204,8 @@ SQLi/XSS 等其它攻击类型、管理面/控制台、ML 威胁模型训练、�
 - **CMake**：`CMakeLists.txt`（静态库 `cmdi` + 动态库 `cmdi_shared`（SOVERSION=主版本）+ CLI + demo + ctest 自测/demo 冒烟）与 `cmake/cmdiConfig.cmake.in`（安装导出 `cmdi::cmdi` / `cmdi::cmdi_shared`，SameMajorVersion 版本文件）；CI 增加 CMake 构建 + ctest 步骤。
 - **Homebrew**：`packaging/homebrew/cmdi.rb`（v4.0.0 源码构建 + selftest 判定用例），发布到自建 tap 仓库 `lnanyue/homebrew-cmdi` 后 `brew install cmdi`；仓库补充 MIT `LICENSE`。
 - **修复**：`demo/cmdi_demo.c` 的 `REPS` 枚举常量布尔上下文告警（`-Wint-in-bool-context`）。
+
+## 21. V4.0.0 P2/P3 收尾：协作与安全文档（2027-01-01）
+
+- `CONTRIBUTING.md`：开发环境、常用命令、规则即代码修改流程（字典序/指标基线/自测用例）、代码约定（零警告、CCN≤16、热路径零 malloc、注释精简）、conventional commits 与 CI 门禁要求。
+- `SECURITY.md`：私密报告渠道（GitHub Security Advisories）、7/30 天响应承诺、支持版本、范围划分（引擎 vs 调用方）、现有 fuzz/门禁缓解说明。

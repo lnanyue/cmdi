@@ -51,7 +51,7 @@ cmdi/
 ├── baseline/                # 原文代码（仅用于对照评测）
 ├── corpus/                  # 标注语料（corpus.tsv / syntax_adv.tsv / benign_hard.tsv）
 ├── results/                 # make eval 产物（metrics.json / report.md；不入库，CI 门禁消费）
-├── AUDIT.md ASSESSMENT.md ROADMAP.md
+├── AUDIT.md ASSESSMENT.md ROADMAP.md CONTRIBUTING.md SECURITY.md
 ├── CMakeLists.txt cmake/    # CMake 构建（find_package(cmdi) / FetchContent）
 ├── packaging/homebrew/      # Homebrew formula
 ├── LICENSE Makefile
